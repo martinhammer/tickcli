@@ -1,0 +1,30 @@
+  #1   Exercise            yes/no
+         ◎ At least 3 times per week
+  #2   Made someone smile  yes/no
+         ◎ At least 3 times per week
+  #3   Cups of coffee      counter
+         ◎ At most 30 per week
+  #4   Nightly backup      yes/no
+         ◎ At least 1 time per day
+  #5   Diary               yes/no   private
+         ◎ At least 2 times per 3 days
+  #7   Run                 number
+         km · 1 decimal place
+         ◎ At least 100.0 km in total per week
+  #8   Greenhouse low      number
+         °C · 1 decimal place · negative values allowed
+  #9   Weight              number
+         2 decimal places
+         ◎ Between 70.00 and 72.00 on average per week
+  #10  Mum's mood          choice
+         #1 Excited · #2 Happy · #3 Normal · #4 Sad · ordered scale
+         ◎ At least 5 times "Excited" or "Happy" per week
+  #11  Morning exercise    choice
+         #1 Run · #2 Swim · #3 Yoga
+  #12  Pain                choice
+         #1 0 · #2 1 · #3 2
+         ◎ Goal: Tickcli update required
+  #13  Sleep               future
+         ◎ Goal: Tickcli update required
+  #6   Old habit           yes/no   archived
+         ◎ At least 4 times per week

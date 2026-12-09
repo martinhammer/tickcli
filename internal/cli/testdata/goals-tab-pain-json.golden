@@ -1,0 +1,1 @@
+{"goal":{"id":11,"trackId":12,"versions":[{"comparison":"atMost","goalId":11,"id":96,"period":{"type":"rolling","window":"P7D"},"since":"2026-10-01","until":null,"value":1}]},"stats":{"goalId":11,"neededAtDayStart":true,"periodsEvaluated":0,"periodsMet":0,"progress":3,"state":"someNewState","versionId":96},"track":"Pain","trackId":12}

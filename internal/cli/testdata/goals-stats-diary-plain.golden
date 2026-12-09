@@ -1,0 +1,18 @@
+track	Diary
+total	0
+weeklyMean	0.0
+last7	0
+previous7	0
+peak7	0
+current	none
+upToYesterday	false
+longestStreak	0
+longestBreak	0
+maxValue	0
+minValue	0
+goal	At least 2 times per 3 days
+goalState	onTrack
+periodsMet	4
+periodsEvaluated	5
+goalCurrent	streak 2
+longestGoalStreak	2

@@ -161,8 +161,11 @@ func TestAppendMissingFlag(t *testing.T) {
 	}
 }
 
+// TestAppendRetries is on a server without idempotencyKey, as before it
+// (idempotency_test.go has the retries with a key).
 func TestAppendRetries(t *testing.T) {
 	s, c, waits := setup(t)
+	s.Features["idempotencyKey"] = false
 	ctx := context.Background()
 	ex := s.AddTrack("Exercise", "boolean")
 	cof := s.AddTrack("Coffee", "counter")
@@ -192,7 +195,7 @@ func TestAppendRetries(t *testing.T) {
 		t.Errorf("set sent %d times", n)
 	}
 
-	// with AllowDuplicate: never retried
+	// with AllowDuplicate, on a server without idempotencyKey: never retried
 	dup := &NoteEdit{Text: "x", Append: true, AllowDuplicate: true}
 	s.ApplyThenFail = 1
 	if _, err := c.SetCount(ctx, cof, day, 2, dup); !errors.Is(err, ErrUnreachable) {
@@ -210,7 +213,7 @@ func TestAppendRetries(t *testing.T) {
 		t.Errorf("duplicate append sent %d times", n)
 	}
 
-	// Add with an append: never retried
+	// Add with an append, without idempotencyKey: never retried
 	s.ConflictNext = 0
 	s.ApplyThenFail = 1
 	before = s.Count(incrementPath)

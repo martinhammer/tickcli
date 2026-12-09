@@ -490,7 +490,7 @@ func TestIncludeAllTypesFake(t *testing.T) {
 func TestMissingNewFlags(t *testing.T) {
 	c := Capabilities{Features: map[string]bool{}}
 	m := strings.Join(c.Missing(), ",")
-	if !strings.HasSuffix(m, "notesAppend,numberTracks,choiceTracks") {
+	if !strings.HasSuffix(m, "notesAppend,numberTracks,choiceTracks,goals,idempotencyKey") {
 		t.Errorf("Missing = %s", m)
 	}
 }

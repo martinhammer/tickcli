@@ -49,7 +49,11 @@ func WithTimeout(d time.Duration) Option { return func(c *Client) { c.http.Timeo
 func WithUserAgent(ua string) Option { return func(c *Client) { c.userAgent = ua } }
 
 // WithRetries sets how often a call that is safe to repeat is retried after
-// ErrUnreachable (default 3, waiting 1 s, 2 s, 4 s, …). Add is never retried.
+// ErrUnreachable (default 3, waiting 1 s, 2 s, 4 s, …). A write that isn't
+// safe to repeat (Add, CreateTrack, an append with AllowDuplicate,
+// CreateGoal, AddGoalVersion) is retried only on a server with the
+// idempotencyKey flag, which then answers a repeat as it answered the first
+// request; on an older server it is sent once.
 func WithRetries(n int) Option {
 	return func(c *Client) {
 		if n >= 0 {
@@ -99,6 +103,12 @@ type request struct {
 	// retryConflict also retries a 409, which POST /notes/append answers
 	// when other writers kept changing the note.
 	retryConflict bool
+	// idempotent marks a write that isn't safe to repeat but that the
+	// server honours Idempotency-Key on. With the idempotencyKey flag it is
+	// sent with a new key, the same on every attempt, and retried as a safe
+	// call is, also after a 409 requestInProgress; without the flag it is
+	// sent once, without the header.
+	idempotent bool
 }
 
 // envelope is the OCS wrapper around every answer.
@@ -132,13 +142,26 @@ func (c *Client) do(ctx context.Context, r request, out any) error {
 		u += "?" + r.query.Encode()
 	}
 
+	key := ""
+	if r.idempotent {
+		ok, err := c.has(ctx, FeatureIdempotencyKey)
+		if err != nil {
+			return err
+		}
+		if ok {
+			if key, err = newUUID(); err != nil {
+				return err
+			}
+		}
+	}
 	attempts := 1
-	if r.retry {
+	if r.retry || key != "" {
 		attempts += c.retries
 	}
 	for attempt := 0; ; attempt++ {
-		err = c.once(ctx, r.method, u, api, user, password, body, out)
-		if err == nil || attempt+1 >= attempts || !(errors.Is(err, ErrUnreachable) || r.retryConflict && isConflict(err)) || ctx.Err() != nil {
+		err = c.once(ctx, r.method, u, api, user, password, key, body, out)
+		retryable := errors.Is(err, ErrUnreachable) || r.retryConflict && isConflict(err) || key != "" && isReason(err, reasonRequestInProgress)
+		if err == nil || attempt+1 >= attempts || !retryable || ctx.Err() != nil {
 			return err
 		}
 		wait := time.Second << min(attempt, 5)
@@ -151,7 +174,8 @@ func (c *Client) do(ctx context.Context, r request, out any) error {
 // once sends one request. api marks Tickbuddy's own API, which is asked to
 // refuse writes it can't make (Prefer: handling=strict, RFC 7240) and whose
 // 423 is read as ErrReadOnly.
-func (c *Client) once(ctx context.Context, method, u string, api bool, user, password string, body []byte, out any) error {
+// key, when not empty, is sent as Idempotency-Key.
+func (c *Client) once(ctx context.Context, method, u string, api bool, user, password, key string, body []byte, out any) error {
 	var rd io.Reader
 	if body != nil {
 		rd = bytes.NewReader(body)
@@ -169,6 +193,10 @@ func (c *Client) once(ctx context.Context, method, u string, api bool, user, pas
 	}
 	if body != nil {
 		req.Header.Set("Content-Type", "application/json")
+	}
+	if key != "" {
+		// A Structured Fields string, as the IETF draft has it.
+		req.Header.Set("Idempotency-Key", `"`+key+`"`)
 	}
 	resp, err := c.http.Do(req)
 	if err != nil {
@@ -214,7 +242,7 @@ func (c *Client) once(ctx context.Context, method, u string, api bool, user, pas
 		_ = json.Unmarshal(env.OCS.Data, &d)
 		return &ReadOnlyError{Reason: d.Reason, Message: msg}
 	}
-	e := &Error{Status: resp.StatusCode, Message: msg}
+	e := &Error{Status: resp.StatusCode, Message: msg, Reason: reason(env)}
 	switch {
 	case resp.StatusCode == http.StatusUnauthorized:
 		e.Kind = ErrUnauthorized
@@ -223,8 +251,10 @@ func (c *Client) once(ctx context.Context, method, u string, api bool, user, pas
 		// Nextcloud's own 404 for an app that is disabled or missing.
 		e.Kind = ErrNotInstalled
 		e.Message = ""
-	case resp.StatusCode == http.StatusNotFound && reason(env) == reasonOptionNotFound:
+	case resp.StatusCode == http.StatusNotFound && e.Reason == reasonOptionNotFound:
 		e.Kind = ErrOptionNotFound
+	case resp.StatusCode == http.StatusNotFound && e.Reason == reasonGoalNotFound:
+		e.Kind = ErrGoalNotFound
 	case resp.StatusCode == http.StatusNotFound:
 		e.Kind = ErrTrackNotFound
 	case resp.StatusCode >= 500:
@@ -258,9 +288,24 @@ func trackNotFound(env envelope) bool {
 	return len(env.OCS.Data) > 0 && json.Unmarshal(env.OCS.Data, &d) == nil && (d.Reason != "" || d.Message != "")
 }
 
-// reasonOptionNotFound is the 404's reason for a Choice option that doesn't
-// exist (PUT /tracks/{id}/options/{value}).
-const reasonOptionNotFound = "optionNotFound"
+// Reasons the server gives that this package acts on.
+const (
+	// reasonOptionNotFound is the 404's reason for a Choice option that
+	// doesn't exist (PUT /tracks/{id}/options/{value}).
+	reasonOptionNotFound = "optionNotFound"
+	// reasonGoalNotFound is the 404's reason for a goal or goal version that
+	// doesn't exist or is another user's.
+	reasonGoalNotFound = "goalNotFound"
+	// reasonRequestInProgress is the 409's reason when the first request
+	// with the same Idempotency-Key is still being handled.
+	reasonRequestInProgress = "requestInProgress"
+)
+
+// isReason reports whether err is the server's error with reason r.
+func isReason(err error, r string) bool {
+	var e *Error
+	return errors.As(err, &e) && e.Reason == r
+}
 
 // reason is the reason the server gives in an error's data, if any.
 func reason(env envelope) string {
@@ -313,10 +358,12 @@ const (
 	FeatureNotesAppend      = "notesAppend"
 	FeatureNumberTracks     = "numberTracks"
 	FeatureChoiceTracks     = "choiceTracks"
+	FeatureGoals            = "goals"
+	FeatureIdempotencyKey   = "idempotencyKey"
 )
 
 // Features lists the flags above, in the order status messages show them.
-var Features = []string{FeatureArchivedTracks, FeatureBooleanSet, FeatureCounterIncrement, FeatureStats, FeatureStatsPeriod, FeatureNotes, FeatureNotesAppend, FeatureNumberTracks, FeatureChoiceTracks}
+var Features = []string{FeatureArchivedTracks, FeatureBooleanSet, FeatureCounterIncrement, FeatureStats, FeatureStatsPeriod, FeatureNotes, FeatureNotesAppend, FeatureNumberTracks, FeatureChoiceTracks, FeatureGoals, FeatureIdempotencyKey}
 
 // Capabilities reads the server's tickbuddy capabilities once per client and
 // caches them. It fails with ErrNotInstalled when the server has no

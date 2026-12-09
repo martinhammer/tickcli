@@ -43,6 +43,11 @@ type Track struct {
 	// OrderedScale is whether a Choice track's options run from one end of
 	// a scale to the other, rather than being a plain list.
 	OrderedScale bool `json:"orderedScale"`
+
+	// Goal is the track's current goal version, nil without one (no goal,
+	// the goal ended, or a server without the goals flag). Check
+	// GoalReadable before wording or writing it.
+	Goal *GoalVersion `json:"goal"`
 }
 
 // ChoiceOption is one of a Choice track's options.
@@ -88,7 +93,7 @@ func (t Track) Option(place int) (ChoiceOption, bool) {
 // MarshalJSON writes the track as the server does, except that the settings
 // appear only on the type that has them: a Number's unit (left out when
 // empty), decimalPlaces and allowNegative, a Choice's options and
-// orderedScale.
+// orderedScale; and goal only when the track has one, as the server sent it.
 func (t Track) MarshalJSON() ([]byte, error) {
 	out := struct {
 		ID            int            `json:"id"`
@@ -102,7 +107,8 @@ func (t Track) MarshalJSON() ([]byte, error) {
 		AllowNegative *bool          `json:"allowNegative,omitempty"`
 		Options       []ChoiceOption `json:"options,omitempty"`
 		OrderedScale  *bool          `json:"orderedScale,omitempty"`
-	}{ID: t.ID, Name: t.Name, Type: t.Type, SortOrder: t.SortOrder, Private: t.Private, ArchivedAt: t.ArchivedAt}
+		Goal          *GoalVersion   `json:"goal,omitempty"`
+	}{ID: t.ID, Name: t.Name, Type: t.Type, SortOrder: t.SortOrder, Private: t.Private, ArchivedAt: t.ArchivedAt, Goal: t.Goal}
 	switch {
 	case t.IsNumber():
 		out.Unit, out.DecimalPlaces, out.AllowNegative = t.Unit, &t.DecimalPlaces, &t.AllowNegative
@@ -158,6 +164,33 @@ type Stats struct {
 	MaxValue      Value   `json:"maxValue"`
 	MinValue      Value   `json:"minValue"`
 	Runs          []Run   `json:"runs,omitempty"`
+	// Goals is how each of the track's goals stands, one entry per goal
+	// (match them with Stats.GoalStats, never by position); nil without a
+	// goal or on a server without the goals flag. As the server sent it.
+	Goals []GoalStats `json:"goals,omitempty"`
+}
+
+// UnmarshalJSON reads a stats entry; goals that aren't a list are left out
+// rather than failing the entry.
+func (s *Stats) UnmarshalJSON(b []byte) error {
+	type plain Stats
+	var aux struct {
+		plain
+		Goals json.RawMessage `json:"goals"`
+	}
+	if err := json.Unmarshal(b, &aux); err != nil {
+		return err
+	}
+	*s = Stats(aux.plain)
+	var goals []json.RawMessage
+	if json.Unmarshal(aux.Goals, &goals) == nil {
+		for _, r := range goals {
+			var g GoalStats
+			_ = g.UnmarshalJSON(r)
+			s.Goals = append(s.Goals, g)
+		}
+	}
+	return nil
 }
 
 // Value is a day's value on a track: true/false on a yes/no track, a count

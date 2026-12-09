@@ -3,6 +3,7 @@
 package tickbuddy
 
 import (
+	"bytes"
 	"errors"
 	"math"
 	"math/big"
@@ -88,6 +89,21 @@ func (d Decimal) Format(places int) string {
 
 // MarshalJSON writes String as a JSON number.
 func (d Decimal) MarshalJSON() ([]byte, error) { return []byte(d.String()), nil }
+
+// UnmarshalJSON reads a JSON number exactly (ParseDecimal); null leaves d
+// unchanged.
+func (d *Decimal) UnmarshalJSON(b []byte) error {
+	s := string(bytes.TrimSpace(b))
+	if s == "null" {
+		return nil
+	}
+	v, err := ParseDecimal(s)
+	if err != nil {
+		return err
+	}
+	*d = v
+	return nil
+}
 
 // numberForm is a Number as the API takes it, once trimmed: a point, no
 // grouping, no plus and no exponent.

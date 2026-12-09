@@ -12,7 +12,10 @@
 // another type than "boolean" or "counter" (Number, Choice, or a newer type
 // such as "future") is left out of GET /tracks, /ticks, /notes and /stats
 // unless the client sends includeAllTypes=true, as the server does; SetValue
-// gives a newer type's track values of any JSON.
+// gives a newer type's track values of any JSON. Goals are stored and
+// checked as the server does, roughly, but never evaluated: a goal's entry
+// in GET /api/stats comes from Stats. Idempotency-Key is honoured on the
+// writes the server honours it on.
 //
 // It is shared so that tickcli and TickLLMe test their sign-in against the
 // same fake.
@@ -98,8 +101,13 @@ type Server struct {
 	// Values are the values of tracks of newer types, sent as they are.
 	Values map[key]any
 	Notes  map[key]string
-	// Stats are canned answers for GET /api/stats by track id.
+	// Stats are canned answers for GET /api/stats by track id, "goals"
+	// included.
 	Stats map[int]map[string]any
+	// Goals are the stored goals (see AddGoal).
+	Goals []*Goal
+	// Today is the server's today for goals ("" is the machine's date).
+	Today string
 	// StatsQueries logs the query of every GET /api/stats.
 	StatsQueries []url.Values
 
@@ -116,18 +124,31 @@ type Server struct {
 	// when other writers kept changing the note.
 	ConflictNext int
 
+	// InProgressNext answers the next n writes sent with an
+	// Idempotency-Key with 409 requestInProgress, as while the first
+	// request with the key is still being handled.
+	InProgressNext int
+	// Replays counts the repeats answered from an Idempotency-Key's
+	// stored answer.
+	Replays int
+
 	// Requests logs "METHOD path" for every request, Queries its query
-	// string, Bodies its body ("" without one), and Prefers its Prefer
-	// header.
+	// string, Bodies its body ("" without one), Prefers its Prefer header
+	// and Keys its Idempotency-Key header ("" when not sent).
 	Requests []string
 	Queries  []string
 	Bodies   []string
 	Prefers  []string
+	Keys     []string
 
 	// Login flow: LoginPolls 404s before the flow answers.
 	LoginPolls       int
 	LoginAppPassword string
 	Revoked          bool
+
+	idem                map[string]idemAnswer
+	lostAnswer          bool
+	goalSeq, versionSeq int
 }
 
 // New starts a fake with every feature of the current server.
@@ -141,12 +162,15 @@ func New() *Server {
 			"tickBounds": true, "archivedTracks": true, "syncDelta": false,
 			"counterIncrement": true, "booleanSet": true, "stats": true, "notes": true,
 			"statsPeriod": true, "notesAppend": true, "numberTracks": true, "choiceTracks": true,
+			"idempotencyKey": true, "goals": true,
 		},
 		APIVersion:       1,
 		Ticks:            map[key]int{},
 		Values:           map[key]any{},
 		Notes:            map[key]string{},
 		Stats:            map[int]map[string]any{},
+		idem:             map[string]idemAnswer{},
+		versionSeq:       100,
 		Fail:             http.StatusBadGateway,
 		LoginAppPassword: "flow-pass",
 	}
@@ -159,7 +183,7 @@ func (s *Server) Old() {
 	s.Mu.Lock()
 	defer s.Mu.Unlock()
 	s.Version = "2.2.0"
-	for _, f := range []string{"counterIncrement", "booleanSet", "stats", "notes", "statsPeriod", "notesAppend", "numberTracks", "choiceTracks"} {
+	for _, f := range []string{"counterIncrement", "booleanSet", "stats", "notes", "statsPeriod", "notesAppend", "numberTracks", "choiceTracks", "idempotencyKey", "goals"} {
 		s.Features[f] = false
 	}
 }
@@ -289,6 +313,14 @@ func (s *Server) LoggedPrefers() []string {
 	return slices.Clone(s.Prefers)
 }
 
+// LoggedKeys returns the Idempotency-Key header of every logged request
+// ("" when not sent), in the order of Logged.
+func (s *Server) LoggedKeys() []string {
+	s.Mu.Lock()
+	defer s.Mu.Unlock()
+	return slices.Clone(s.Keys)
+}
+
 // LoggedBodies returns the bodies of the logged requests to paths ending in
 // suffix, in order.
 func (s *Server) LoggedBodies(suffix string) []string {
@@ -360,6 +392,7 @@ func (s *Server) serve(w http.ResponseWriter, r *http.Request) {
 	}
 	s.Bodies = append(s.Bodies, string(raw))
 	s.Prefers = append(s.Prefers, r.Header.Get("Prefer"))
+	s.Keys = append(s.Keys, r.Header.Get("Idempotency-Key"))
 
 	switch r.URL.Path {
 	case "/index.php/login/v2":
@@ -408,7 +441,7 @@ func (s *Server) serve(w http.ResponseWriter, r *http.Request) {
 	case strings.HasPrefix(path, "/ocs/v2.php/apps/tickbuddy/api/") && s.Disabled:
 		invalidQuery(w)
 	case strings.HasPrefix(path, "/ocs/v2.php/apps/tickbuddy/api/"):
-		s.api(w, r, strings.TrimPrefix(path, "/ocs/v2.php/apps/tickbuddy/api"))
+		s.serveAPI(w, r, strings.TrimPrefix(path, "/ocs/v2.php/apps/tickbuddy/api"), raw)
 	default:
 		w.WriteHeader(http.StatusNotFound)
 	}
@@ -562,7 +595,7 @@ type body struct {
 	Label         *string  `json:"label"`
 }
 
-func (s *Server) api(w http.ResponseWriter, r *http.Request, path string) {
+func (s *Server) api(w http.ResponseWriter, r *http.Request, path string, raw []byte) {
 	var b body
 	if r.Body != nil && r.Method != http.MethodGet && r.Method != http.MethodDelete {
 		_ = json.NewDecoder(r.Body).Decode(&b)
@@ -572,23 +605,28 @@ func (s *Server) api(w http.ResponseWriter, r *http.Request, path string) {
 	isWrite := r.Method != http.MethodGet
 	strict := strictHandling(r)
 
+	// answer writes a successful answer; with ApplyThenFail the client gets
+	// a 502 instead (serveAPI), while a repeat with the same
+	// Idempotency-Key gets this answer.
 	answer := func(status int, data any) {
 		if isWrite && s.ApplyThenFail > 0 {
 			s.ApplyThenFail--
-			w.WriteHeader(http.StatusBadGateway)
-			return
+			s.lostAnswer = true
 		}
 		ocs(w, status, data)
 	}
 
 	switch {
+	case path == "/goals" || strings.HasPrefix(path, "/goals/"):
+		s.goalAPI(w, r, path, raw, answer)
+
 	case path == "/tracks" && r.Method == http.MethodGet:
 		out := []any{}
 		for i, t := range s.Tracks {
 			if t.ArchivedAt != "" && (q.Get("includeArchived") != "true" || !feat["archivedTracks"]) || s.hidden(t.ID, q) {
 				continue
 			}
-			out = append(out, trackJSON(t, i))
+			out = append(out, s.trackOut(t, i))
 		}
 		ocs(w, http.StatusOK, out)
 
@@ -641,7 +679,7 @@ func (s *Server) api(w http.ResponseWriter, r *http.Request, path string) {
 			return
 		}
 		s.Tracks = append(s.Tracks, t)
-		answer(http.StatusCreated, trackJSON(t, t.ID-1))
+		answer(http.StatusCreated, s.trackOut(t, t.ID-1))
 
 	case strings.HasPrefix(path, "/tracks/") && strings.Contains(path, "/options/") && r.Method == http.MethodPut:
 		if !feat["choiceTracks"] {
@@ -669,7 +707,7 @@ func (s *Server) api(w http.ResponseWriter, r *http.Request, path string) {
 			ocs(w, http.StatusLocked, map[string]string{"message": fmt.Sprintf("%s is %s, so nothing was changed", t.Name, reason), "reason": reason})
 		default:
 			t.Options[place-1] = strings.TrimSpace(*b.Label)
-			answer(http.StatusOK, trackJSON(*t, 0))
+			answer(http.StatusOK, s.trackOut(*t, 0))
 		}
 
 	case strings.HasPrefix(path, "/tracks/") && r.Method == http.MethodPut:
@@ -685,7 +723,7 @@ func (s *Server) api(w http.ResponseWriter, r *http.Request, path string) {
 		if b.Name != nil && t.ReadOnly == "" {
 			t.Name = *b.Name
 		}
-		answer(http.StatusOK, trackJSON(*t, 0))
+		answer(http.StatusOK, s.trackOut(*t, 0))
 
 	case path == "/ticks" && r.Method == http.MethodGet:
 		from, to := q.Get("from"), q.Get("to")
@@ -866,8 +904,14 @@ func (s *Server) api(w http.ResponseWriter, r *http.Request, path string) {
 			if t.Type == "number" || t.Type == "choice" {
 				s.entryStats(&t, st)
 			}
+			if feat["goals"] {
+				st["goals"] = []any{}
+			}
 			for k, v := range s.Stats[t.ID] {
 				st[k] = v
+			}
+			if !feat["goals"] {
+				delete(st, "goals")
 			}
 			out = append(out, st)
 		}

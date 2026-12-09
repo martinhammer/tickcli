@@ -270,6 +270,13 @@ func (a *App) rootCmd() *cobra.Command {
 		Long: `Tickcli is the command line client for Tickbuddy, the daily habit and event tracker for Nextcloud.
 Run without a command, it shows today's tracks.
 
+Goals: a goal is one sentence measured over a period ("At least 3 times
+per week"). Each period is met or missed, and a goal streak counts the
+periods met in a row, in the goal's unit ("3-week goal streak"); "streak"
+alone still means days. The today view, tracks, week and stats show goals,
+and tickcli goals lists them. Goals are set and changed in Tickbuddy on the
+web or in Tickdroid.
+
 Exit codes: 0 done, 1 error, 2 bad usage (a value the track can't take
 included), 3 not signed in or credentials refused, 4 track not found or
 ambiguous, 5 server or network unreachable, 6 track is read-only
@@ -301,7 +308,7 @@ ambiguous, 5 server or network unreachable, 6 track is read-only
 		a.loginCmd(), a.logoutCmd(), a.statusCmd(),
 		a.tickCmd(true), a.tickCmd(false), a.setCmd(), a.addCmd(),
 		a.noteCmd(), a.notesCmd(), a.ticksCmd(),
-		a.weekCmd(), a.statsCmd(), a.tracksCmd(), a.exportCmd(),
+		a.weekCmd(), a.statsCmd(), a.goalsCmd(), a.tracksCmd(), a.exportCmd(),
 	)
 	return root
 }

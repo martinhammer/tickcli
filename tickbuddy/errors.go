@@ -51,6 +51,9 @@ var (
 	ErrOptionNotFound = errors.New("option not found")
 	// ErrOptionAmbiguous: a label matched several options of a Choice track.
 	ErrOptionAmbiguous = errors.New("several options match")
+	// ErrGoalNotFound: the server answered 404 with the reason goalNotFound:
+	// a goal or goal version that is gone, or another user's.
+	ErrGoalNotFound = errors.New("goal not found")
 )
 
 // Error is a failed request. Kind is one of the Err* values above and
@@ -59,6 +62,9 @@ type Error struct {
 	Kind    error
 	Status  int // HTTP status, 0 for a network failure
 	Message string
+	// Reason is the server's reason for the error (data.reason, such as
+	// "goalExists" or "goalDatesOverlap" on a 409), "" when it sent none.
+	Reason string
 }
 
 func (e *Error) Error() string {

@@ -156,6 +156,9 @@ func TestAppendRetries(t *testing.T) {
 		t.Errorf("note = %q", n)
 	}
 
+	// --force-duplicate and add on a Tickbuddy without idempotencyKey:
+	// never retried
+	e.srv.Features["idempotencyKey"] = false
 	e.srv.ApplyThenFail = 1
 	if r := e.run(false, "", "tick", "Exercise", "--append-note", "y", "--force-duplicate"); r.code != 5 {
 		t.Errorf("duplicate append: %+v", r)

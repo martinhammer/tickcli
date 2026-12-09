@@ -1,0 +1,13 @@
+1	Exercise	boolean	
+2	Made someone smile	boolean	
+3	Cups of coffee	counter	
+4	Nightly backup	boolean	
+5	Diary	boolean	private
+7	Run	number	
+8	Greenhouse low	number	
+9	Weight	number	
+10	Mum's mood	choice	
+11	Morning exercise	choice	
+12	Pain	choice	
+13	Sleep	future	
+6	Old habit	boolean	archived

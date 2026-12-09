@@ -4,6 +4,7 @@ package cli
 
 import (
 	"context"
+	"slices"
 	"strings"
 
 	"github.com/martinhammer/tickcli/tickbuddy"
@@ -20,6 +21,8 @@ type dayRow struct {
 	track   tickbuddy.Track
 	// newer is a track of a type this Tickcli doesn't know.
 	newer bool
+	// goal is the goal line, painted, for pretty output.
+	goal string
 }
 
 // trackDay is one track's day.
@@ -99,11 +102,28 @@ func (a *App) runToday(ctx context.Context) error {
 	if err != nil {
 		return err
 	}
+	listed := a.listed(tracks)
+	// Pretty output shows each goal track's goal line, always the real
+	// today's: stats are read only when a listed track has a goal, beside
+	// the journal.
+	var stats *statsRead
+	if a.mode() == pretty && slices.ContainsFunc(listed, func(t tickbuddy.Track) bool { return t.Goal != nil }) {
+		stats = a.readStats(ctx, c)
+	}
 	j, err := readJournal(ctx, c, day, day)
 	if err != nil {
 		return err
 	}
-	rows := j.rows(a.listed(tracks), day)
+	statsByID, err := stats.wait()
+	if err != nil {
+		return err
+	}
+	rows := j.rows(listed, day)
+	for i := range rows {
+		if !rows[i].newer {
+			rows[i].goal = a.goalLine(rows[i].track, statsByID[rows[i].TrackID], a.today())
+		}
+	}
 	if a.mode() == jsonMode {
 		if rows == nil {
 			rows = []dayRow{}
@@ -139,10 +159,48 @@ func (a *App) printDay(day tickbuddy.Date, rows []dayRow) {
 	for _, r := range rows {
 		sym := a.symbol(r.track, r.Value)
 		a.printf("  %s%s  %s%s\n", strings.Repeat(" ", w-width(sym)), a.paintSymbol(sym), flat(r.Track), a.newerLabel(r.newer))
+		if r.goal != "" {
+			a.printf("%s%s\n", strings.Repeat(" ", w+6), r.goal)
+		}
 		if r.Note != nil {
 			for _, l := range noteLines(*r.Note) {
 				a.printf("%s%s\n", strings.Repeat(" ", w+6), a.paint(dim, l))
 			}
 		}
 	}
+}
+
+// statsRead is a stats read running beside other reads; nil is none.
+type statsRead struct {
+	done chan struct{}
+	byID map[int]*tickbuddy.Stats
+	err  error
+}
+
+// readStats starts reading every listed track's stats as of the real today,
+// archived ones with --archived.
+func (a *App) readStats(ctx context.Context, c *tickbuddy.Client) *statsRead {
+	r := &statsRead{done: make(chan struct{})}
+	go func() {
+		defer close(r.done)
+		stats, err := c.Stats(ctx, a.today(), 0, false, a.opts.archived)
+		if err != nil {
+			r.err = err
+			return
+		}
+		r.byID = map[int]*tickbuddy.Stats{}
+		for i := range stats {
+			r.byID[stats[i].TrackID] = &stats[i]
+		}
+	}()
+	return r
+}
+
+// wait waits for the read and returns the stats by track id; none for nil.
+func (r *statsRead) wait() (map[int]*tickbuddy.Stats, error) {
+	if r == nil {
+		return nil, nil
+	}
+	<-r.done
+	return r.byID, r.err
 }

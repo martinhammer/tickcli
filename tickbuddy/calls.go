@@ -152,7 +152,7 @@ func (c *Client) SetYesNo(ctx context.Context, trackID int, date Date, ticked bo
 	if hasSet {
 		var a valueAnswer
 		body := setBody{TrackID: trackID, Date: date.String(), Value: ticked, noteFields: note.fields()}
-		err := c.do(ctx, request{method: http.MethodPost, path: "/ticks/set", body: body, retry: note.repeatable()}, &a)
+		err := c.do(ctx, request{method: http.MethodPost, path: "/ticks/set", body: body, retry: note.repeatable(), idempotent: !note.repeatable()}, &a)
 		if text, ok, err := c.appendAfterConflict(ctx, err, trackID, date, note); ok {
 			return result(want, &text, want, note), nil
 		} else if err != nil {
@@ -199,13 +199,14 @@ func (c *Client) SetCount(ctx context.Context, trackID int, date Date, n int, no
 	if err := c.checkNote(ctx, note); err != nil {
 		return Result{}, err
 	}
-	return c.setCount(ctx, trackID, date, n, note, note.repeatable())
+	return c.setCount(ctx, trackID, date, n, note, note.repeatable(), !note.repeatable())
 }
 
-func (c *Client) setCount(ctx context.Context, trackID int, date Date, n int, note *NoteEdit, retry bool) (Result, error) {
+// setCount sends set; retry and idempotent go to the request.
+func (c *Client) setCount(ctx context.Context, trackID int, date Date, n int, note *NoteEdit, retry, idempotent bool) (Result, error) {
 	var a valueAnswer
 	body := setBody{TrackID: trackID, Date: date.String(), Value: n, noteFields: note.fields()}
-	err := c.do(ctx, request{method: http.MethodPost, path: "/ticks/set", body: body, retry: retry}, &a)
+	err := c.do(ctx, request{method: http.MethodPost, path: "/ticks/set", body: body, retry: retry, idempotent: idempotent}, &a)
 	if text, ok, err := c.appendAfterConflict(ctx, err, trackID, date, note); ok {
 		return result(IntValue(n), &text, IntValue(n), note), nil
 	} else if err != nil {
@@ -217,9 +218,13 @@ func (c *Client) setCount(ctx context.Context, trackID int, date Date, n int, no
 // Add adds delta (negative to take away, never below 0) to a counter on
 // date. note works as for SetYesNo.
 //
-// Add is never retried: if the server applied a request whose answer was
-// lost, a retry would count twice. Without the server's counterIncrement
-// flag it reads the day and sets the sum.
+// On a server with the idempotencyKey flag, Add sends an Idempotency-Key
+// and is retried like a safe call: a repeat of a request whose answer was
+// lost gets the first answer back and counts nothing. On an older server it
+// is never retried, since a retry could count twice. Without the server's
+// counterIncrement flag it reads the day and sets the sum, never retried
+// (every server without counterIncrement also lacks idempotencyKey, and a
+// key can't make a read-then-set safe).
 //
 // Result.Archived can only be told from the note, since the server answers
 // an archived track with its unchanged count (a newer server fails with
@@ -243,7 +248,7 @@ func (c *Client) Add(ctx context.Context, trackID int, date Date, delta int, not
 			Delta   int    `json:"delta"`
 			noteFields
 		}{trackID, date.String(), delta, note.fields()}
-		err := c.do(ctx, request{method: http.MethodPost, path: "/ticks/increment", body: body}, &a)
+		err := c.do(ctx, request{method: http.MethodPost, path: "/ticks/increment", body: body, idempotent: true}, &a)
 		if text, ok, err := c.appendAfterConflict(ctx, err, trackID, date, note); ok {
 			// The 409 carries no count, so read it.
 			n, err := c.dayValue(ctx, trackID, date)
@@ -261,7 +266,7 @@ func (c *Client) Add(ctx context.Context, trackID int, date Date, delta int, not
 	if err != nil {
 		return Result{}, err
 	}
-	return c.setCount(ctx, trackID, date, max(0, cur+delta), note, false)
+	return c.setCount(ctx, trackID, date, max(0, cur+delta), note, false, false)
 }
 
 // SetNumber sets a Number track on date to value, a number as the API takes
@@ -295,14 +300,14 @@ func (c *Client) ClearValue(ctx context.Context, trackID int, date Date, note *N
 
 // setValue sends a Number or Choice value (nil clears) and reads the answer
 // as a value of kind's type. It sets a state, so it is retried as SetCount
-// is. The answer isn't compared with what was sent (Result.Archived).
+// is, with an Idempotency-Key when its note edit isn't repeatable. The answer isn't compared with what was sent (Result.Archived).
 func (c *Client) setValue(ctx context.Context, trackID int, date Date, value any, note *NoteEdit, kind Track) (Result, error) {
 	if err := c.checkNote(ctx, note); err != nil {
 		return Result{}, err
 	}
 	var a valueAnswer
 	body := setBody{TrackID: trackID, Date: date.String(), Value: value, noteFields: note.fields()}
-	err := c.do(ctx, request{method: http.MethodPost, path: "/ticks/set", body: body, retry: note.repeatable()}, &a)
+	err := c.do(ctx, request{method: http.MethodPost, path: "/ticks/set", body: body, retry: note.repeatable(), idempotent: !note.repeatable()}, &a)
 	if text, ok, err := c.appendAfterConflict(ctx, err, trackID, date, note); ok {
 		// The 409 carries no value, and the server rounds, so read it.
 		v, err := c.storedValue(ctx, trackID, date)
@@ -492,8 +497,10 @@ func (c *Client) SetNote(ctx context.Context, trackID int, date Date, text strin
 // whose lines the note already holds, in order and as whole lines, is
 // skipped unless allowDuplicate is set, so running it again changes
 // nothing; empty text changes nothing. It is retried like SetNote, also
-// after a 409 (other writers kept changing the note), except with
-// allowDuplicate, where a repeat would add the text twice. On an archived
+// after a 409 (other writers kept changing the note). With allowDuplicate a
+// plain repeat would add the text twice, so it is retried only on a server
+// with the idempotencyKey flag, with an Idempotency-Key, and never after
+// that 409 (the server answers a repeat with the first request's 409). On an archived
 // track the server changes nothing and returns the stored note, so a result
 // for which NoteContains(result, text) is false means the track is archived.
 func (c *Client) AppendNote(ctx context.Context, trackID int, date Date, text string, allowDuplicate bool) (string, error) {
@@ -509,7 +516,7 @@ func (c *Client) AppendNote(ctx context.Context, trackID int, date Date, text st
 		Text           string `json:"text"`
 		AllowDuplicate bool   `json:"allowDuplicate,omitempty"`
 	}{trackID, date.String(), text, allowDuplicate}
-	err := c.do(ctx, request{method: http.MethodPost, path: "/notes/append", body: body, retry: !allowDuplicate, retryConflict: !allowDuplicate}, &a)
+	err := c.do(ctx, request{method: http.MethodPost, path: "/notes/append", body: body, retry: !allowDuplicate, retryConflict: !allowDuplicate, idempotent: allowDuplicate}, &a)
 	return a.Text, err
 }
 
@@ -540,8 +547,10 @@ type TrackSettings struct {
 // numberTracks flag and a Choice its choiceTracks flag, checked before
 // sending. The server checks the settings (2 to 99 options, labels of 1 to
 // 255 characters and no two alike, decimal places 0 to 3, no settings of
-// another type) and refuses with ErrBadRequest and its message. It is never
-// retried, since a lost answer would create the track twice.
+// another type) and refuses with ErrBadRequest and its message. On a server
+// with the idempotencyKey flag it sends an Idempotency-Key and is retried,
+// a repeat answering with the track the first request made; on an older one
+// it is never retried, since a lost answer would create the track twice.
 func (c *Client) CreateTrack(ctx context.Context, name, kind string, s *TrackSettings) (Track, error) {
 	switch kind {
 	case TypeNumber:
@@ -566,7 +575,7 @@ func (c *Client) CreateTrack(ctx context.Context, name, kind string, s *TrackSet
 		body.Unit, body.DecimalPlaces, body.AllowNegative, body.Options, body.OrderedScale = s.Unit, s.DecimalPlaces, s.AllowNegative, s.Options, s.OrderedScale
 	}
 	var t Track
-	err := c.do(ctx, request{method: http.MethodPost, path: "/tracks", body: body}, &t)
+	err := c.do(ctx, request{method: http.MethodPost, path: "/tracks", body: body, idempotent: true}, &t)
 	return t, err
 }
 

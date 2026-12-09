@@ -216,9 +216,23 @@ enough for the longest number; longer choice labels are cut. Piped and
 				}
 				return flat(r.Track), ""
 			}
+			// Then " ◎" for a current goal, dimmed, bold when it needs a
+			// tick today.
+			goalMark := func(r row) string {
+				switch {
+				case r.track.Goal == nil:
+					return ""
+				case goalNeeded(r.track, r.stats):
+					return " " + a.paint(bold, goalIcon)
+				}
+				return a.paint(dim, " "+goalIcon)
+			}
 			w := 0
 			for _, r := range rows {
 				n, u := name(r)
+				if r.track.Goal != nil {
+					u += " " + goalIcon
+				}
 				w = max(w, width(n+u))
 			}
 			w += 2
@@ -258,7 +272,11 @@ enough for the longest number; longer choice labels are cut. Piped and
 			for _, r := range rows {
 				var line strings.Builder
 				n, u := name(r)
-				line.WriteString(n + a.paint(dim, u) + strings.Repeat(" ", w-width(n+u)))
+				mark := goalMark(r)
+				if mark != "" {
+					u += " " + goalIcon
+				}
+				line.WriteString(n + a.paint(dim, strings.TrimSuffix(u, " "+goalIcon)) + mark + strings.Repeat(" ", w-width(n+u)))
 				for _, c := range r.Days {
 					sym := a.cell(r.track, c.Value, col)
 					line.WriteString(cellText(sym, a.paintSymbol(sym)))
@@ -282,7 +300,12 @@ func (a *App) statsCmd() *cobra.Command {
 		Long: `Totals, weekly mean, streaks and breaks, as on Analytics: of all time, or of
 a period with --from and --to (either alone) or --year. A period needs the
 server's period stats (statsPeriod). On number and choice tracks, every
-count is of days with an entry.`,
+count is of days with an entry.
+
+With a track that has a goal, also the Goal section, as on Analytics: the
+goal, the periods met ("Weeks met"), and the current and longest goal
+streak, in the goal's unit. For a period that ended before today, the goal
+streak is the one at its end.`,
 		Example: `  tickcli stats
   tickcli stats Exercise --from -30
   tickcli stats Exercise --year 2025
@@ -344,6 +367,7 @@ count is of days with an entry.`,
 				From  *tickbuddy.Date `json:"from,omitempty"`
 				To    *tickbuddy.Date `json:"to,omitempty"`
 				tickbuddy.Stats
+				track tickbuddy.Track
 			}
 			given := func(d tickbuddy.Date) *tickbuddy.Date {
 				if d.IsZero() {
@@ -354,7 +378,7 @@ count is of days with an entry.`,
 			var rows []out
 			for _, t := range tracks {
 				if s, ok := statsByID[t.ID]; ok {
-					rows = append(rows, out{t.Name, given(from), given(to), s})
+					rows = append(rows, out{t.Name, given(from), given(to), s, t})
 				}
 			}
 
@@ -367,7 +391,7 @@ count is of days with an entry.`,
 			case plain:
 				if trackID != 0 {
 					for _, r := range rows {
-						a.statsPlain(r.Track, from, to, &r.Stats)
+						a.statsPlain(r.track, from, to, &r.Stats)
 					}
 					return nil
 				}
@@ -382,7 +406,9 @@ count is of days with an entry.`,
 					if hasPeriod {
 						heading += ", " + periodText(from, to)
 					}
-					a.statsCard(heading, &r.Stats, !to.IsZero() && to.Before(today))
+					ended := !to.IsZero() && to.Before(today)
+					a.statsCard(heading, &r.Stats, ended)
+					a.goalCards(r.track, &r.Stats, ended)
 				}
 				return nil
 			}
@@ -453,8 +479,8 @@ func periodText(from, to tickbuddy.Date) string {
 	return dayMonthYear(from) + " – " + dayMonthYear(to)
 }
 
-func (a *App) statsPlain(name string, from, to tickbuddy.Date, s *tickbuddy.Stats) {
-	kv := [][2]string{{"track", flat(name)}}
+func (a *App) statsPlain(t tickbuddy.Track, from, to tickbuddy.Date, s *tickbuddy.Stats) {
+	kv := [][2]string{{"track", flat(t.Name)}}
 	if !from.IsZero() {
 		kv = append(kv, [2]string{"from", from.String()})
 	}
@@ -489,6 +515,28 @@ func (a *App) statsPlain(name string, from, to tickbuddy.Date, s *tickbuddy.Stat
 		}
 	}
 	kv = append(kv, [2]string{"maxValue", fmt.Sprint(s.MaxValue)}, [2]string{"minValue", fmt.Sprint(s.MinValue)})
+	// The current goal's standing, in periods.
+	if gs, ok := goalStatsOf(t, s); ok {
+		sentence, state := "", ""
+		if t.GoalReadable(*t.Goal) {
+			sentence = flat(tickbuddy.GoalSentence(t, *t.Goal))
+			if gs.State != nil {
+				state = flat(*gs.State)
+			}
+		}
+		longest := 0
+		if gs.LongestStreak != nil {
+			longest = gs.LongestStreak.Length
+		}
+		kv = append(kv, [][2]string{
+			{"goal", sentence},
+			{"goalState", state},
+			{"periodsMet", fmt.Sprint(gs.PeriodsMet)},
+			{"periodsEvaluated", fmt.Sprint(gs.PeriodsEvaluated)},
+			{"goalCurrent", goalPlainRun(gs.Current)},
+			{"longestGoalStreak", fmt.Sprint(longest)},
+		}...)
+	}
 	for _, p := range kv {
 		a.printf("%s\t%s\n", p[0], p[1])
 	}
@@ -498,8 +546,8 @@ func (a *App) statsPlain(name string, from, to tickbuddy.Date, s *tickbuddy.Stat
 // ended before today: the server works the run out as of its last day.
 func (a *App) statsCard(heading string, s *tickbuddy.Stats, ended bool) {
 	a.printf("%s\n", a.paint(bold, heading))
-	a.printf("  %-18s%-9d%-14s%.1f\n", "Total", s.Total, "Weekly mean", s.WeeklyMean)
-	a.printf("  %-18s%-9d%-14s%d\n", "Last 7 days", s.Last7, "Previous 7", s.Previous7)
+	a.printf("  %-20s%-9d%-14s%.1f\n", "Total", s.Total, "Weekly mean", s.WeeklyMean)
+	a.printf("  %-20s%-9d%-14s%d\n", "Last 7 days", s.Last7, "Previous 7", s.Previous7)
 
 	if ended {
 		value, note := "none", ""
@@ -543,23 +591,76 @@ func (a *App) cardRun(label string, r *tickbuddy.Run) {
 		a.cardLine(label, "none", "")
 		return
 	}
+	a.cardLine(label, plural(r.Length, "day", "days"), runSpan(*r))
+}
+
+// runSpan is a run's days for a card's note: "(2 Mar – 22 Mar 2026)",
+// "(9 Dec 2026)".
+func runSpan(r tickbuddy.Run) string {
 	from := dayMonth(r.From)
 	if r.From.Year() != r.To.Year() {
 		from = dayMonthYear(r.From)
 	}
-	span := "(" + dayMonthYear(r.To) + ")"
-	if r.From != r.To {
-		span = "(" + from + " – " + dayMonthYear(r.To) + ")"
+	if r.From == r.To {
+		return "(" + dayMonthYear(r.To) + ")"
 	}
-	a.cardLine(label, plural(r.Length, "day", "days"), span)
+	return "(" + from + " – " + dayMonthYear(r.To) + ")"
+}
+
+// goalCards prints Analytics' Goal section for t's current goal, after a
+// blank line: the goal and its start, the periods met, the current and
+// longest goal streak. ended is a period that ended before today, whose
+// goal streak is the one at its end. Nothing without a current goal or its
+// entry in s.
+func (a *App) goalCards(t tickbuddy.Track, s *tickbuddy.Stats, ended bool) {
+	gs, ok := goalStatsOf(t, s)
+	if !ok {
+		return
+	}
+	v := *t.Goal
+	a.printf("\n")
+	if !t.GoalReadable(v) {
+		a.cardLine("Goal", goalIcon+" "+goalUnreadable, "")
+		return
+	}
+	a.cardLine("Goal", goalIcon+" "+flat(tickbuddy.GoalSentence(t, v))+" · since "+tickbuddy.ShortDate(v.Since), "")
+	a.cardLine(tickbuddy.MetLabel(v.Period), fmt.Sprintf("%d of %d", gs.PeriodsMet, gs.PeriodsEvaluated), "")
+
+	label, value, note := "Current goal streak", "none", ""
+	if c := gs.Current; c != nil {
+		if !c.IsStreak {
+			label = "Current goal break"
+		}
+		value = tickbuddy.GoalRunLength(*c, v.Period)
+		upToPrevious := c.IsStreak && !gs.StateIs(tickbuddy.GoalMet) && gs.Period != nil && c.To.Before(gs.Period.From)
+		switch {
+		case ended:
+		case upToPrevious:
+			note = "(up to " + tickbuddy.PreviousSpan(v.Period) + ")"
+		default:
+			note = "(since " + dayMonth(c.From) + ")"
+		}
+	}
+	if ended {
+		label = "At the end"
+		if c := gs.Current; c != nil {
+			value = tickbuddy.GoalStreakText(c, v.Period)
+		}
+	}
+	a.cardLine(label, value, note)
+	if r := gs.LongestStreak; r != nil {
+		a.cardLine("Longest goal streak", tickbuddy.GoalRunLength(*r, v.Period), runSpan(*r))
+	} else {
+		a.cardLine("Longest goal streak", "none", "")
+	}
 }
 
 func (a *App) cardLine(label, value, note string) {
 	if note == "" {
-		a.printf("  %-18s%s\n", label, value)
+		a.printf("  %-20s%s\n", label, value)
 		return
 	}
-	a.printf("  %-18s%s%s\n", label, pad(value, 8)+" ", a.paint(dim, note))
+	a.printf("  %-20s%s%s\n", label, pad(value, 8)+" ", a.paint(dim, note))
 }
 
 func (a *App) tracksCmd() *cobra.Command {
@@ -624,6 +725,14 @@ func (a *App) tracksCmd() *cobra.Command {
 				if text := settingsText(t); text != "" {
 					a.printf("%s%s\n", strings.Repeat(" ", wID+6), a.paint(dim, text))
 				}
+				// Its current goal's sentence, dimmed, under that.
+				if t.Goal != nil {
+					text := goalUnreadable
+					if t.GoalReadable(*t.Goal) {
+						text = flat(tickbuddy.GoalSentence(t, *t.Goal))
+					}
+					a.printf("%s%s\n", strings.Repeat(" ", wID+6), a.paint(dim, goalIcon+" "+text))
+				}
 			}
 			return nil
 		},
@@ -634,7 +743,10 @@ func (a *App) exportCmd() *cobra.Command {
 	return &cobra.Command{
 		Use:   "export [--private]",
 		Short: "Write the server's JSON export to stdout, unchanged",
-		Args:  args(0, 0),
+		Long: `Write the server's JSON export to stdout, unchanged: tickcli export > backup.json.
+The export holds goals on Tickbuddy 3.3.0 and later; restored to an older
+Tickbuddy, a backup loses its goals without an error.`,
+		Args: args(0, 0),
 		RunE: func(cmd *cobra.Command, args []string) error {
 			raw, err := a.client().Export(cmd.Context(), a.opts.private)
 			if err != nil {

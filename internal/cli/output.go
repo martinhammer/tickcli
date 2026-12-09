@@ -6,8 +6,8 @@ import (
 	"encoding/json"
 	"fmt"
 	"io"
+	"strconv"
 	"strings"
-	"time"
 	"unicode/utf8"
 
 	"github.com/martinhammer/tickcli/tickbuddy"
@@ -45,7 +45,7 @@ const (
 )
 
 func (a *App) paint(code, s string) string {
-	if !a.colour() {
+	if !a.colour() || s == "" {
 		return s
 	}
 	return "\x1b[" + code + "m" + s + "\x1b[0m"
@@ -109,12 +109,14 @@ func noteLines(s string) []string {
 
 // The day as pretty output shows it. Go has no locale data, so names are
 // English.
-func longDay(d tickbuddy.Date) string  { return d.Time(time.Local).Format("Mon 2 Jan 2006") }
-func shortDay(d tickbuddy.Date) string { return d.Time(time.Local).Format("Mon 2 Jan") }
-func dayMonth(d tickbuddy.Date) string { return d.Time(time.Local).Format("2 Jan") }
-func dayMonthYear(d tickbuddy.Date) string {
-	return d.Time(time.Local).Format("2 Jan 2006")
+// Pretty dates, with the months as Tickbuddy writes them ("Sept", where Go
+// writes "Sep"): "Wed 9 Dec 2026", "Wed 9 Dec", "9 Dec", "9 Dec 2026".
+func longDay(d tickbuddy.Date) string  { return shortDay(d) + " " + strconv.Itoa(d.Year()) }
+func shortDay(d tickbuddy.Date) string { return d.Weekday().String()[:3] + " " + dayMonth(d) }
+func dayMonth(d tickbuddy.Date) string {
+	return strconv.Itoa(d.Day()) + " " + tickbuddy.MonthShort(d.Month())
 }
+func dayMonthYear(d tickbuddy.Date) string { return dayMonth(d) + " " + strconv.Itoa(d.Year()) }
 
 // pad pads s with spaces to width runes.
 func pad(s string, width int) string {

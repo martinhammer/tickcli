@@ -353,8 +353,11 @@ func TestFallbacks(t *testing.T) {
 	}
 }
 
+// TestRetries is on a server without idempotencyKey, as before it
+// (idempotency_test.go has the retries with a key).
 func TestRetries(t *testing.T) {
 	s, c, waits := setup(t)
+	s.Features["idempotencyKey"] = false
 	ctx := context.Background()
 	ex := s.AddTrack("Exercise", "boolean")
 	cof := s.AddTrack("Coffee", "counter")
@@ -379,7 +382,8 @@ func TestRetries(t *testing.T) {
 		t.Errorf("waits = %v", *waits)
 	}
 
-	// Add: never retried, also when the server applied it
+	// Add on a server without idempotencyKey: never retried, also when
+	// the server applied it (idempotency_test.go has the retries with a key)
 	s.FailNext = 0
 	before := s.Count("POST /ocs/v2.php/apps/tickbuddy/api/ticks/increment")
 	s.ApplyThenFail = 1

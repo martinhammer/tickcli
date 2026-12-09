@@ -8,6 +8,7 @@ import (
 	"encoding/json"
 	"errors"
 	"flag"
+	"fmt"
 	"net/http"
 	"os"
 	"path/filepath"
@@ -397,6 +398,8 @@ func TestRetries(t *testing.T) {
 		t.Errorf("tick through an outage: %+v", r)
 	}
 
+	// add on a Tickbuddy without idempotencyKey: never retried
+	e.srv.Features["idempotencyKey"] = false
 	e.srv.ApplyThenFail = 1
 	before := e.srv.Count("POST /ocs/v2.php/apps/tickbuddy/api/ticks/increment")
 	r = e.run(false, "", "add", "Cups of coffee")
@@ -405,6 +408,19 @@ func TestRetries(t *testing.T) {
 	}
 	if n := e.srv.Count("POST /ocs/v2.php/apps/tickbuddy/api/ticks/increment") - before; n != 1 {
 		t.Errorf("add sent %d times", n)
+	}
+
+	// with idempotencyKey: retried with the same key, counted once
+	e.srv.Features["idempotencyKey"] = true
+	count := e.srv.Tick(e.ids["coffee"], "2026-10-18")
+	e.srv.ApplyThenFail = 1
+	before = e.srv.Count("POST /ocs/v2.php/apps/tickbuddy/api/ticks/increment")
+	r = e.run(false, "", "add", "Cups of coffee", "--json")
+	if r.code != 0 || r.stderr != "" || strings.Count(r.stdout, `"value"`) != 1 || !strings.Contains(r.stdout, fmt.Sprintf(`"value":%d`, count+1)) {
+		t.Errorf("add through a lost answer: %+v", r)
+	}
+	if n := e.srv.Count("POST /ocs/v2.php/apps/tickbuddy/api/ticks/increment") - before; n != 2 || e.srv.Tick(e.ids["coffee"], "2026-10-18") != count+1 {
+		t.Errorf("add sent %d times, count %d", n, e.srv.Tick(e.ids["coffee"], "2026-10-18"))
 	}
 }
 
@@ -615,12 +631,12 @@ func TestStatsPeriod(t *testing.T) {
 		heading string
 		line    string
 	}{
-		{[]string{"--year", "2025"}, "Exercise, 1 Jan – 31 Dec 2025", "  At the end        3-day streak\n"},
-		{[]string{"--year", "2026"}, "Exercise, 1 Jan – 31 Dec 2026", "  Current streak    3 days   (since 16 Oct)\n"},
+		{[]string{"--year", "2025"}, "Exercise, 1 Jan – 31 Dec 2025", "  At the end          3-day streak\n"},
+		{[]string{"--year", "2026"}, "Exercise, 1 Jan – 31 Dec 2026", "  Current streak      3 days   (since 16 Oct)\n"},
 		{[]string{"--to", "today"}, "Exercise, up to 18 Oct 2026", "  Current streak"},
 		{[]string{"--to", "yesterday"}, "Exercise, up to 17 Oct 2026", "  At the end"},
 		{[]string{"--from", "2025-12-01", "--to", "2026-01-31"}, "Exercise, 1 Dec 2025 – 31 Jan 2026", "  At the end"},
-		{[]string{"--from", "-30"}, "Exercise, since 18 Sep 2026", "  Current streak"},
+		{[]string{"--from", "-30"}, "Exercise, since 18 Sept 2026", "  Current streak"},
 	} {
 		e := newEnv(t).seed()
 		r := e.run(true, "", append([]string{"stats", "Exercise"}, tc.args...)...)
@@ -632,7 +648,7 @@ func TestStatsPeriod(t *testing.T) {
 	e := newEnv(t).seed()
 	e.srv.Stats[e.ids["ex"]]["upToYesterday"] = true
 	r := e.run(true, "", "stats", "Exercise", "--year", "2025")
-	if !strings.Contains(r.stdout, "  At the end        3-day streak (to 18 Oct)\n") {
+	if !strings.Contains(r.stdout, "  At the end          3-day streak (to 18 Oct)\n") {
 		t.Errorf("up to the day before the end:\n%s", r.stdout)
 	}
 }

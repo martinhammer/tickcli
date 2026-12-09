@@ -9,7 +9,7 @@ Tickcli can serve many use cases, broadly falling into the following three categ
 ## Examples
 
 ```
-$ tickcli tick exercise
+$ tickcli tick Exercise
 ✓ Exercise · Sun 18 Oct
 
 $ tickcli add coffee 2 --note "one decaf"
@@ -23,17 +23,22 @@ Mum's mood: Happy · Sun 18 Oct
 
 $ tickcli week
                     Su Sa Fr Th We Tu Mo
-Exercise            ✓  ✓  ·  ·  ✓  ✓  ✓   2-day streak
-Cups of coffee      5  2  4  ·  4  2  3   3-day streak
-Affirmations        ·  ·  ·  ·  ·  ·  ·   16-day break
+Exercise ◎            ✓  ✓  ·  ·  ✓  ✓  ✓   2-day streak
+Cups of coffee ◎      5  2  4  ·  4  2  3   3-day streak
+Affirmations          ·  ·  ·  ·  ·  ·  ·   16-day break
 
 $ tickcli stats exercise --year 2025
 Exercise, 1 Jan – 31 Dec 2025
-  Total             212      Weekly mean   4.1
-  Last 7 days       5        Previous 7    4
-  At the end        3-day streak
-  Longest streak    21 days  (2 Mar – 22 Mar 2025)
-  Longest break     9 days   (4 Aug – 12 Aug 2025)
+  Total               212      Weekly mean   4.1
+  Last 7 days         5        Previous 7    4
+  At the end          3-day streak
+  Longest streak      21 days  (2 Mar – 22 Mar 2025)
+  Longest break       9 days   (4 Aug – 12 Aug 2025)
+
+$ tickcli goals
+Exercise        ◎ At least 3 times per week · 1 of 3 this week · Needed today · 3-week goal streak
+Cups of coffee  ◎ At most 15 per week · 13 of at most 15 this week · 2 under the limit · 4-week goal streak
+Floss           ◎ At least 1 time per day · Met today · 12-day goal streak
 ```
 
 Nightly backup automation via cron
@@ -59,6 +64,12 @@ $ tickcli ticks Run -d -2 | cut -f3
 
 $ tickcli ticks Exercise --year 2025 --json | jq '[.tracks[].days[] | select(.value)] | length'
 212
+```
+
+A reminder of the goals that still need a tick today
+
+```crontab
+0 20 * * * tickcli goals --needed | cut -f1 | xargs -r -d '\n' notify-send "Still to do today"
 ```
 
 
@@ -150,13 +161,14 @@ Today is the default date for most commands; use `-d` to specify another day. Da
 | `tickcli ticks [track] [-d date \| --from date [--to date] \| --year YYYY] [--private] [--archived]` | A track's value on a day (default today) or on every day of a range. Without a track, the same as `tickcli` for each day. |
 | `tickcli week [--private]` | The last 7 days of each track, today first, with the current streak or break. |
 | `tickcli notes [--from date] [--to date] [--private] [--archived]` | Notes of the last 7 days, or the range. |
-| `tickcli stats [track] [--from date] [--to date] [--year YYYY] [--private] [--archived]` | Totals, weekly mean, last two weeks, current run, longest streak and break, for all time or a period: `--from`/`--to` (either alone) or `--year`, not both. |
+| `tickcli stats [track] [--from date] [--to date] [--year YYYY] [--private] [--archived]` | Totals, weekly mean, last two weeks, current run, longest streak and break, for all time or a period: `--from`/`--to` (either alone) or `--year`, not both. With a track that has a goal, also the goal, the periods met and the goal streaks. |
+| `tickcli goals [track] [--needed \| --needed-at-start] [--private] [--archived]` | Every track with a goal and how it stands today; with a track, its goal, the open period and the earlier goals. See [Goals](#goals). |
 | `tickcli tick <track> [-d date] [--note text [--append [--force-duplicate]] \| --append-note text [--force-duplicate]]` | Tick a yes/no track. |
 | `tickcli untick <track> [-d date] [--note text [--append [--force-duplicate]] \| --append-note text [--force-duplicate]]` | Untick it. |
 | `tickcli set <track> <value> [-d date] [--note text [--append [--force-duplicate]] \| --append-note text [--force-duplicate]]` | Set a counter to a whole number (0 removes the count), a number track to a number such as `10.4` or `-1.5`, or a choice track to an option's label or `'#2'` for its second option. `""` clears a number or choice day. |
 | `tickcli add <track> [n] [-d date] [--note text [--append [--force-duplicate]] \| --append-note text [--force-duplicate]]` | Add n (default 1) to a counter; `-2` takes 2 away. Counters only: to add to a number, read the day and `set` the new total. |
 | `tickcli note <track> ("text" [--append [--force-duplicate]] \| --clear) [-d date]` | Set or replace a day's note (any track type). `--append` adds the text on a new line instead, skipping lines the note already holds unless `--force-duplicate`; `--clear` deletes the note. |
-| `tickcli export [--private]` | The server's JSON export, unchanged: `tickcli export > backup.json`. |
+| `tickcli export [--private]` | The server's JSON export, unchanged: `tickcli export > backup.json`. A backup with goals restored to a Tickbuddy older than 3.3.0 loses its goals without an error. |
 
 - To use track id instead of its name, use the form #n where n is the id
 - When used at a terminal a unique prefix (cups instead of "Cups of coffee") works too; scripts need the full name
@@ -183,8 +195,8 @@ nothing; `--force-duplicate` appends it anyway
 
 ### Retry
 - Requests that are safe to repeat are retried up to 3 times (after 1, 2 and 4 seconds) when the server can't be reached. This can be controlled via `--retries n`. 
-- `add` is never retried: if the server counted it and the answer got lost, a retry would count twice. When `add` fails with exit 5, check with `tickcli` before adding again.
-- A note append with `--force-duplicate` is never retried.
+- `add`, and a note append with `--force-duplicate`, are retried safely on a Tickbuddy whose `tickcli status` doesn't list `idempotencyKey` as missing: each request carries a key, so a repeat of one the server already handled gets its first answer back and counts nothing twice.
+- On an older Tickbuddy they are never retried, since a retry could count twice or add the line twice. When `add` fails with exit 5, check with `tickcli` before adding again.
 
 ### Output
 

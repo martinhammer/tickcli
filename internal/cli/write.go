@@ -311,7 +311,12 @@ func (a *App) addCmd() *cobra.Command {
 		Short: "Add n (default 1) to a counter; negative takes away",
 		Long: `Add n (default 1) to a counter; a negative n takes away, never below 0.
 add is for counters only. To add to a number, read the day with tickcli
-ticks and set the new total with tickcli set.`,
+ticks and set the new total with tickcli set.
+
+When the answer gets lost, add is retried safely on a Tickbuddy with
+idempotencyKey (tickcli status lists it when missing): the server counts it
+once. On an older Tickbuddy it is never retried; after exit 5, check with
+tickcli before adding again.`,
 		Args: args(1, 2),
 		RunE: func(cmd *cobra.Command, args []string) error {
 			n := 1
