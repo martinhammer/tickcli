@@ -1,6 +1,6 @@
 # Changelog
 
-## [0.3.0] - 2026-12-09
+## [0.3.0] - 2026-12-10
 
 Goals (requires Tickbuddy 3.3.0 or later).
 
