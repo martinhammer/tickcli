@@ -1,0 +1,18 @@
+track	Run
+total	3
+weeklyMean	0.0
+last7	0
+previous7	0
+peak7	0
+current	none
+upToYesterday	false
+longestStreak	0
+longestBreak	0
+maxValue	72
+minValue	5
+goal	At least 100.0 km in total per week
+goalState	cantBeMet
+periodsMet	2
+periodsEvaluated	6
+goalCurrent	none
+longestGoalStreak	2

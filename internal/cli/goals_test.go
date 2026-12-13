@@ -169,6 +169,51 @@ func TestGoalsGolden(t *testing.T) {
 	}
 }
 
+// certain changes goals' stats to what a server that calls a goal met once it
+// is certain (Tickbuddy's "met when certain" fix) answers on Sun 18 Oct, the
+// last day of the week, with today's values in:
+//   - Cups of coffee: at most 30 per week, met before the week ends
+//   - Run: at least 100 km in total per week, 87.4 with the last day's
+//     value in, can't be met (12.6 km below target)
+//   - Weight: between 70 and 72 on average per week, 71.2 with the last
+//     day's value in, met
+func (e *env) certain() *env {
+	e.setGoalStats("coffee", goalStats(3, 30, 26, "met", 0, 1, false, run(true, 5, "2026-09-14", "2026-10-18"), run(true, 5, "2026-09-14", "2026-10-18"), 5, 6))
+	e.setGoalStats("run", goalStats(5, 50, 87.4, "cantBeMet", 12.6, 0, true, nil, run(true, 2, "2026-09-07", "2026-09-20"), 2, 6))
+	e.setGoalStats("weight", goalStats(6, 60, 71.2, "met", nil, 0, false, run(true, 1, "2026-10-12", "2026-10-18"), run(true, 1, "2026-10-12", "2026-10-18"), 0, 1))
+	return e
+}
+
+// TestGoalsCertainGolden: goals met or missed before their period ends read
+// in every view that shows them.
+func TestGoalsCertainGolden(t *testing.T) {
+	cmds := map[string][]string{
+		"goals-certain-today":      {},
+		"goals-certain-list":       {"goals"},
+		"goals-certain-stats-run":  {"stats", "Run"},
+		"goals-certain-tab-coffee": {"goals", "Cups of coffee"},
+	}
+	for name, args := range cmds {
+		for _, m := range []string{"pretty", "plain", "json"} {
+			t.Run(name+"-"+m, func(t *testing.T) {
+				e := newEnv(t).seed().numbers().goals().certain()
+				a := args
+				if m == "json" {
+					a = append(append([]string{}, args...), "--json")
+				}
+				r := e.run(m == "pretty", "", a...)
+				if r.code != 0 {
+					t.Fatalf("exit %d: %s", r.code, r.stderr)
+				}
+				if m == "json" && !json.Valid([]byte(r.stdout)) {
+					t.Errorf("invalid JSON: %s", r.stdout)
+				}
+				golden(t, name+"-"+m, r.stdout)
+			})
+		}
+	}
+}
+
 // TestGoalsUnchanged: plain and JSON output of the today view are byte for
 // byte as without goals, and read no stats.
 func TestGoalsUnchanged(t *testing.T) {

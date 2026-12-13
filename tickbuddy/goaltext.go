@@ -195,9 +195,10 @@ func progressText(t Track, v GoalVersion, s GoalStats, span string) string {
 
 // stateText is the state in words: "2 more by Sunday", "6 to 16 more by 28
 // Feb", "2 under the limit", "Needed today", "Met this week", "Can't be met
-// this week", "On target", "At the limit", "1 over the limit", "No entries
-// yet this week", "On target so far", "1.2 kg under so far". "" for a
-// state this package doesn't know.
+// this week" ("4 km below target" on a Number goal), "On target", "At the
+// limit", "1 over the limit" ("0.4 kg over the limit"), "No entries yet this
+// week", "On target so far", "1.2 kg under so far". "" for a state this
+// package doesn't know.
 func stateText(t Track, v GoalVersion, s GoalStats, today Date, span string) string {
 	if s.State == nil {
 		return ""
@@ -228,6 +229,11 @@ func stateText(t Track, v GoalVersion, s GoalStats, today Date, span string) str
 	case GoalMet:
 		return "Met " + span
 	case GoalCantBeMet:
+		// A Number goal can't be met only once its last day has a value: the
+		// final shortfall is known
+		if lo := lowerEnd(v); t.IsNumber() && lo != nil && s.Progress != nil {
+			return amountText(t, sub(*lo, *s.Progress)) + " below target"
+		}
 		return "Can't be met " + span
 	case GoalAtLimit:
 		if v.Comparison == GoalExactly {
@@ -242,7 +248,7 @@ func stateText(t Track, v GoalVersion, s GoalStats, today Date, span string) str
 			}
 			over = sub(*s.Progress, *hi)
 		}
-		return goalValueText(t, over) + " over the limit"
+		return amountText(t, over) + " over the limit"
 	case GoalNoEntries:
 		return "No entries yet " + span
 	case GoalInProgress:
@@ -251,7 +257,8 @@ func stateText(t Track, v GoalVersion, s GoalStats, today Date, span string) str
 	return ""
 }
 
-// averageHint compares an average so far with the goal, rounded to the
+// averageHint compares a Number goal in progress (an average, or "at least"
+// in total on a track allowing negative values) with the goal, rounded to the
 // track's decimal places first: "On target so far", "1.2 kg under so far",
 // "0.6 kg over so far".
 func averageHint(t Track, v GoalVersion, progress *Decimal) string {

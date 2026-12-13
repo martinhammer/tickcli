@@ -1,5 +1,10 @@
 # Changelog
 
+## [Unreleased]
+
+### Changed
+- Goal texts follow Tickbuddy 3.3.1
+
 ## [0.3.0] - 2026-12-10
 
 Goals (requires Tickbuddy 3.3.0 or later).
