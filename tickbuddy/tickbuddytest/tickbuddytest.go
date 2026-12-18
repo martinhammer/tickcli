@@ -162,7 +162,7 @@ func New() *Server {
 			"tickBounds": true, "archivedTracks": true, "syncDelta": false,
 			"counterIncrement": true, "booleanSet": true, "stats": true, "notes": true,
 			"statsPeriod": true, "notesAppend": true, "numberTracks": true, "choiceTracks": true,
-			"idempotencyKey": true, "goals": true,
+			"idempotencyKey": true, "goals": true, "goalsUntilMet": true,
 		},
 		APIVersion:       1,
 		Ticks:            map[key]int{},
@@ -183,7 +183,7 @@ func (s *Server) Old() {
 	s.Mu.Lock()
 	defer s.Mu.Unlock()
 	s.Version = "2.2.0"
-	for _, f := range []string{"counterIncrement", "booleanSet", "stats", "notes", "statsPeriod", "notesAppend", "numberTracks", "choiceTracks", "idempotencyKey", "goals"} {
+	for _, f := range []string{"counterIncrement", "booleanSet", "stats", "notes", "statsPeriod", "notesAppend", "numberTracks", "choiceTracks", "idempotencyKey", "goals", "goalsUntilMet"} {
 		s.Features[f] = false
 	}
 }

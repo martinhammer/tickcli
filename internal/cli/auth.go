@@ -236,6 +236,8 @@ func missingHint(missing []string) string {
 			needs = append(needs, "archived tracks aren't listed")
 		case tickbuddy.FeatureGoals:
 			needs = append(needs, "goals aren't shown")
+		case tickbuddy.FeatureGoalsUntilMet:
+			needs = append(needs, "goals can't have their next period start when they're met")
 		case tickbuddy.FeatureIdempotencyKey:
 			needs = append(needs, "`add` isn't retried")
 		}

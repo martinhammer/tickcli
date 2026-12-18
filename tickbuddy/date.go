@@ -56,6 +56,9 @@ func (d Date) noon() time.Time { return time.Date(d.y, d.m, d.d, 12, 0, 0, 0, ti
 // AddDays returns the date n days later (earlier when n is negative).
 func (d Date) AddDays(n int) Date { return DateOf(d.noon().AddDate(0, 0, n)) }
 
+// daysUntil is the number of days from d to o, negative when o is before d.
+func (d Date) daysUntil(o Date) int { return int(o.noon().Sub(d.noon()) / (24 * time.Hour)) }
+
 // Compare returns -1, 0 or +1 as d is before, equal to or after o.
 func (d Date) Compare(o Date) int { return d.noon().Compare(o.noon()) }
 

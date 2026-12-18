@@ -44,16 +44,17 @@ func goalEntry(st *tickbuddy.Stats, goalID int) (tickbuddy.GoalStats, bool) {
 	return tickbuddy.GoalStats{}, false
 }
 
-// goalNeeded reports whether t's current goal needs a tick today.
+// goalNeeded reports whether t's current goal needs a tick today, overdue
+// ones included.
 func goalNeeded(t tickbuddy.Track, st *tickbuddy.Stats) bool {
 	gs, ok := goalStatsOf(t, st)
-	return ok && gs.StateIs(tickbuddy.GoalNeededToday)
+	return ok && gs.NeedsTick()
 }
 
 // goalLine is Today's goal line for t's current goal as pretty output shows
 // it, painted: "◎ At least 3 times per week · 1 of 3 this week · Needed
-// today · 3-week goal streak", dimmed but for "Needed today" in bold; the
-// sentence alone without a stats entry; "◎ Goal: Tickcli update required"
+// today · 3-week goal streak", dimmed but for "Needed today" or "3 days
+// overdue" in bold; the sentence alone without a stats entry; "◎ Goal: Tickcli update required"
 // for a goal Tickcli can't read; "" without a current goal.
 func (a *App) goalLine(t tickbuddy.Track, st *tickbuddy.Stats, today tickbuddy.Date) string {
 	if t.Goal == nil {
@@ -71,8 +72,8 @@ func (a *App) goalLine(t tickbuddy.Track, st *tickbuddy.Stats, today tickbuddy.D
 }
 
 // goalParts paints a goal line's parts after prefix, joined with " · ",
-// "Needed today" in bold and the rest dimmed; the sentence only with
-// sentence.
+// "Needed today" or "3 days overdue" in bold and the rest dimmed; the
+// sentence only with sentence.
 func (a *App) goalParts(prefix string, p tickbuddy.GoalLineParts, sentence bool) string {
 	var parts []string
 	if sentence {
@@ -221,10 +222,14 @@ tab: the current goal, its period, and the earlier goals with their results.
 Every number and state comes from Tickbuddy; Tickcli only words them. Goals
 are set and changed in Tickbuddy on the web or in Tickdroid.
 
---needed keeps the goals that still need a tick today, so a goal ticked this
-morning drops out. --needed-at-start keeps the goals that needed a tick when
-the day began, as the web's Goal filter's "Needed today", so a goal ticked
-this morning stays, reading "Met today". Either way the exit code is 0.
+A goal's next period can start when the goal is met: its period ends on the
+day it's met, and it shows as overdue until then.
+
+--needed keeps the goals that still need a tick today, overdue ones included,
+so a goal ticked this morning drops out. --needed-at-start keeps the goals
+that needed a tick when the day began, as the web's Goal filter's "Needed
+today", so a goal ticked this morning stays, reading "Met today". Either way
+the exit code is 0.
 Both list a goal this Tickcli can't read when Tickbuddy says it's needed,
 read-only: its goal and state are left empty.
 
@@ -258,7 +263,7 @@ periods met and periods evaluated.`,
 			filter := func(gs tickbuddy.GoalStats, ok bool) bool {
 				switch {
 				case needed:
-					return ok && gs.StateIs(tickbuddy.GoalNeededToday)
+					return ok && gs.NeedsTick()
 				case neededAtStart:
 					return ok && gs.NeededAtDayStart
 				}
@@ -267,7 +272,7 @@ periods met and periods evaluated.`,
 			return a.goalList(ctx, c, filter, needed || neededAtStart)
 		},
 	}
-	cmd.Flags().BoolVar(&needed, "needed", false, "only goals that still need a tick today")
+	cmd.Flags().BoolVar(&needed, "needed", false, "only goals that still need a tick today, overdue ones included")
 	cmd.Flags().BoolVar(&neededAtStart, "needed-at-start", false, "only goals that needed a tick when the day began, as the web's Goal filter")
 	return cmd
 }
@@ -445,7 +450,7 @@ func (a *App) goalTab(ctx context.Context, c *tickbuddy.Client, name string) err
 		line := "Since " + tickbuddy.ShortDate(v.Since)
 		cur, cok := goalStatsOf(t, st)
 		if cok && cur.Period != nil {
-			line += " · This period: " + tickbuddy.PeriodRangeText(cur.Period.From, cur.Period.To, today)
+			line += " · " + tickbuddy.ThisPeriodText(v.Period, *cur.Period, today)
 		}
 		a.printf("    %s\n", a.paint(dim, line))
 		if cok {

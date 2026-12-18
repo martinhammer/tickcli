@@ -248,8 +248,9 @@ func goalValue(raw json.RawMessage) (json.Number, bool) {
 
 // goalFields checks a write's fields as the server does, roughly, and
 // returns the version's fields. keepType is the version's own period type
-// on a fix.
-func goalFields(w http.ResponseWriter, t *Track, b goalBody, keepType string) (map[string]any, bool) {
+// on a fix; untilMet says whether the server has goalsUntilMet, without
+// which it refuses that type and a 1-day sum, as Tickbuddy 3.3 does.
+func goalFields(w http.ResponseWriter, t *Track, b goalBody, keepType string, untilMet bool) (map[string]any, bool) {
 	comparisons := []string{"atLeast", "atMost", "exactly", "between"}
 	if b.Comparison == nil || !slices.Contains(comparisons, *b.Comparison) {
 		invalid(w, "Comparison must be atLeast, atMost, exactly or between")
@@ -268,7 +269,7 @@ func goalFields(w http.ResponseWriter, t *Track, b goalBody, keepType string) (m
 		return nil, false
 	}
 	fits := func(typ string) bool {
-		return typ == "calendar" && (unit != "day" || count == 1) || typ == "fixed" && unit == "day"
+		return typ == "calendar" && (unit != "day" || count == 1) || typ == "fixed" && unit == "day" || typ == "untilMet" && untilMet
 	}
 	typ := "calendar"
 	if unit == "day" && count > 1 {
@@ -283,6 +284,11 @@ func goalFields(w http.ResponseWriter, t *Track, b goalBody, keepType string) (m
 			return nil, false
 		}
 		typ = *b.Period.Type
+	}
+	const whenMet = "A goal whose next period starts when it's met "
+	if typ == "untilMet" && *b.Comparison != "atLeast" && *b.Comparison != "exactly" {
+		invalid(w, whenMet+"takes at least or exactly")
+		return nil, false
 	}
 	isCount := t.Type == "boolean" || t.Type == "choice"
 	maxDays := count
@@ -319,6 +325,10 @@ func goalFields(w http.ResponseWriter, t *Track, b goalBody, keepType string) (m
 		invalid(w, "At least starts at 1")
 		return nil, false
 	}
+	if n, _ := value.Float64(); typ == "untilMet" && n <= 0 {
+		invalid(w, whenMet+"needs a value above 0")
+		return nil, false
+	}
 	var value2 any
 	sent2 := b.Value2 != nil && string(b.Value2) != "null" && string(b.Value2) != `""`
 	switch {
@@ -337,8 +347,17 @@ func goalFields(w http.ResponseWriter, t *Track, b goalBody, keepType string) (m
 	}
 	var aggregate any
 	if t.Type == "number" {
+		oneDay := unit == "day" && count == 1
 		switch {
-		case b.Aggregate == nil && unit == "day" && count == 1:
+		case typ == "untilMet" && b.Aggregate != nil && *b.Aggregate != "sum":
+			invalid(w, whenMet+"is always in total")
+			return nil, false
+		case typ == "untilMet":
+			aggregate = "sum"
+		case !untilMet && oneDay && b.Aggregate != nil && *b.Aggregate == "sum":
+			invalid(w, "A goal per day is always an average")
+			return nil, false
+		case b.Aggregate == nil && oneDay:
 			aggregate = "average"
 		case b.Aggregate == nil || *b.Aggregate != "sum" && *b.Aggregate != "average":
 			invalid(w, "Aggregate must be sum or average")
@@ -439,7 +458,7 @@ func (s *Server) goalAPI(w http.ResponseWriter, r *http.Request, path string, ra
 			s.trackNotFound(w)
 			return
 		}
-		f, ok := goalFields(w, t, b, "")
+		f, ok := goalFields(w, t, b, "", s.Features["goalsUntilMet"])
 		if !ok {
 			return
 		}
@@ -469,7 +488,7 @@ func (s *Server) goalAPI(w http.ResponseWriter, r *http.Request, path string, ra
 			return
 		}
 		t := s.track(g.TrackID)
-		f, ok := goalFields(w, t, b, "")
+		f, ok := goalFields(w, t, b, "", s.Features["goalsUntilMet"])
 		if !ok {
 			return
 		}
@@ -534,7 +553,7 @@ func (s *Server) goalAPI(w http.ResponseWriter, r *http.Request, path string, ra
 		}
 		keep, _ := v["period"].(map[string]any)
 		keepType, _ := keep["type"].(string)
-		f, ok := goalFields(w, t, b, keepType)
+		f, ok := goalFields(w, t, b, keepType, s.Features["goalsUntilMet"])
 		if !ok || archived(w, t) {
 			return
 		}

@@ -214,6 +214,97 @@ func TestGoalsCertainGolden(t *testing.T) {
 	}
 }
 
+// untilMet changes two goals to ones whose next period starts when they're
+// met, on Sun 18 Oct 2026:
+//   - Made someone smile: at least 1 time within 10 days, 3 days overdue
+//   - Nightly backup: at least 1 time within a week, reached today, 2 days
+//     late
+func (e *env) untilMet() *env {
+	within := func(unit string, count int) map[string]any {
+		return map[string]any{"type": "untilMet", "unit": unit, "count": count}
+	}
+	e.srv.Goals[1].Versions[0] = goalVersion(20, "atLeast", 1, nil, nil, within("day", 10), nil, "2026-09-01", nil)
+	e.srv.Goals[1].Versions[0]["goalId"] = 2
+	smile := goalStats(2, 20, 0, "overdue", 1, 0, true, run(false, 1, "2026-10-06", "2026-10-18"), run(true, 3, "2026-09-01", "2026-10-05"), 3, 4)
+	smile["period"] = map[string]any{"from": "2026-10-06", "to": "2026-10-15"}
+	e.setGoalStats("smile", smile)
+
+	e.srv.Goals[3].Versions[0] = goalVersion(40, "atLeast", 1, nil, nil, within("week", 1), nil, "2026-10-01", nil)
+	e.srv.Goals[3].Versions[0]["goalId"] = 4
+	backup := goalStats(4, 40, 1, "reachedLate", nil, 0, true, run(false, 1, "2026-10-10", "2026-10-18"), run(true, 2, "2026-10-01", "2026-10-09"), 2, 2)
+	backup["period"] = map[string]any{"from": "2026-10-10", "to": "2026-10-16"}
+	e.setGoalStats("backup", backup)
+	return e
+}
+
+// TestGoalsUntilMetGolden: goals that wait until they're met read in every
+// view that shows them.
+func TestGoalsUntilMetGolden(t *testing.T) {
+	cmds := map[string][]string{
+		"goals-untilmet-today":           {},
+		"goals-untilmet-list":            {"goals"},
+		"goals-untilmet-needed":          {"goals", "--needed"},
+		"goals-untilmet-needed-at-start": {"goals", "--needed-at-start"},
+		"goals-untilmet-tab-smile":       {"goals", "Made someone smile"},
+		"goals-untilmet-stats-smile":     {"stats", "Made someone smile"},
+		"goals-untilmet-tracks":          {"tracks"},
+		"goals-untilmet-week":            {"week"},
+	}
+	for name, args := range cmds {
+		for _, m := range []string{"pretty", "plain", "json"} {
+			t.Run(name+"-"+m, func(t *testing.T) {
+				e := newEnv(t).seed().numbers().goals().untilMet()
+				a := args
+				if m == "json" {
+					a = append(append([]string{}, args...), "--json")
+				}
+				r := e.run(m == "pretty", "", a...)
+				if r.code != 0 {
+					t.Fatalf("exit %d: %s", r.code, r.stderr)
+				}
+				if m == "json" && !json.Valid([]byte(r.stdout)) {
+					t.Errorf("invalid JSON: %s", r.stdout)
+				}
+				golden(t, name+"-"+m, r.stdout)
+			})
+		}
+	}
+}
+
+// TestGoalsOverdueColour: an overdue goal stands out as "Needed today" does;
+// one reached late today doesn't.
+func TestGoalsOverdueColour(t *testing.T) {
+	e := newEnv(t).seed().numbers().goals().untilMet()
+	delete(e.env, "NO_COLOR")
+	want := "\x1b[2m◎ At least 1 time within 10 days · 0 of 1 this period · \x1b[0m\x1b[1m3 days overdue\x1b[0m\x1b[2m · 1-period goal break\x1b[0m"
+	for _, args := range [][]string{{}, {"goals"}, {"goals", "--needed"}} {
+		if r := e.run(true, "", args...); !strings.Contains(r.stdout, want) {
+			t.Errorf("%v: %q", args, r.stdout)
+		}
+	}
+	r := e.run(true, "", "week")
+	if !strings.Contains(r.stdout, "Made someone smile \x1b[1m◎\x1b[0m") || !strings.Contains(r.stdout, "Nightly backup\x1b[2m ◎\x1b[0m") {
+		t.Errorf("%q", r.stdout)
+	}
+}
+
+// TestGoalsWithoutUntilMet: status names goalsUntilMet when it's missing;
+// nothing else changes.
+func TestGoalsWithoutUntilMet(t *testing.T) {
+	e := newEnv(t).seed().numbers().goals()
+	with := e.run(true, "", "goals").stdout
+	e.srv.Features["goalsUntilMet"] = false
+	if r := e.run(true, "", "goals"); r.code != 0 || r.stdout != with {
+		t.Errorf("goals: %+v", r)
+	}
+	if r := e.run(false, "", "status"); !strings.Contains(r.stdout, "missingFeatures\tgoalsUntilMet\n") {
+		t.Errorf("status: %s", r.stdout)
+	}
+	if r := e.run(true, "", "status"); !strings.Contains(r.stdout, "This server lacks goalsUntilMet; goals can't have their next period start when they're met.") {
+		t.Errorf("status: %s", r.stdout)
+	}
+}
+
 // TestGoalsUnchanged: plain and JSON output of the today view are byte for
 // byte as without goals, and read no stats.
 func TestGoalsUnchanged(t *testing.T) {

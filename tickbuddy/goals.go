@@ -25,6 +25,7 @@ const (
 
 	PeriodCalendar = "calendar"
 	PeriodFixed    = "fixed"
+	PeriodUntilMet = "untilMet"
 
 	PeriodDay   = "day"
 	PeriodWeek  = "week"
@@ -42,14 +43,21 @@ const (
 	GoalOverLimit   = "overLimit"
 	GoalNoEntries   = "noEntries"
 	GoalInProgress  = "inProgress"
+	// Only on a PeriodUntilMet goal: past its period's expected last day and
+	// not reached yet, and reached today after it.
+	GoalOverdue     = "overdue"
+	GoalReachedLate = "reachedLate"
 )
 
 // MaxGoalPeriodCount is the most days, weeks or months a goal's period holds.
 const MaxGoalPeriodCount = 99
 
 // GoalPeriod is how a goal is measured: Count days (Type PeriodFixed, or
-// PeriodCalendar for 1 day), weeks or months (PeriodCalendar). Unit and
-// Count may be missing (zero) when Type is one this package doesn't know.
+// PeriodCalendar for 1 day), weeks or months (PeriodCalendar). With Type
+// PeriodUntilMet each period ends on the day the goal is met and the next
+// starts the day after; Count and Unit then say when it is expected to be
+// met. Unit and Count may be missing (zero) when Type is one this package
+// doesn't know.
 type GoalPeriod struct {
 	Type  string `json:"type,omitempty"`
 	Unit  string `json:"unit,omitempty"`
@@ -59,17 +67,41 @@ type GoalPeriod struct {
 // oneDay reports whether the period is a single day, whatever its type.
 func (p GoalPeriod) oneDay() bool { return p.Unit == PeriodDay && p.Count == 1 }
 
+// untilMet reports whether the next period starts when the goal is met.
+func (p GoalPeriod) untilMet() bool { return p.Type == PeriodUntilMet }
+
+// sent is the period as a write sends it: on a server with typed periods
+// (the goalsUntilMet flag) always with the type, PeriodFixed for 2 or more
+// days and PeriodCalendar otherwise unless it is PeriodUntilMet, so a fix
+// that leaves PeriodUntilMet doesn't keep it; on an older server without
+// those two types, which it picks itself.
+func (p GoalPeriod) sent(typed bool) GoalPeriod {
+	switch p.Type {
+	case "", PeriodCalendar, PeriodFixed:
+		p.Type = ""
+		if typed {
+			p.Type = PeriodCalendar
+			if p.Unit == PeriodDay && p.Count > 1 {
+				p.Type = PeriodFixed
+			}
+		}
+	}
+	return p
+}
+
 // kind is the period's type for comparing periods: a 1-day goal is
-// PeriodCalendar whichever type it was saved with.
+// PeriodCalendar whether it was saved as that or as PeriodFixed. A 1-day
+// PeriodUntilMet goal is a period of its own.
 func (p GoalPeriod) kind() string {
-	if p.oneDay() {
+	if p.oneDay() && (p.Type == PeriodFixed || p.Type == "") {
 		return PeriodCalendar
 	}
 	return p.Type
 }
 
 // readable reports whether this package knows the period: PeriodCalendar
-// with weeks, months or 1 day, or PeriodFixed with days, 1 to 99 of them.
+// with weeks, months or 1 day, PeriodFixed with days, or PeriodUntilMet with
+// days, weeks or months, 1 to 99 of them.
 func (p GoalPeriod) readable() bool {
 	if p.Count < 1 || p.Count > MaxGoalPeriodCount {
 		return false
@@ -79,13 +111,15 @@ func (p GoalPeriod) readable() bool {
 		return p.Unit == PeriodWeek || p.Unit == PeriodMonth || p.oneDay()
 	case PeriodFixed:
 		return p.Unit == PeriodDay
+	case PeriodUntilMet:
+		return p.Unit == PeriodDay || p.Unit == PeriodWeek || p.Unit == PeriodMonth
 	}
 	return false
 }
 
 // SamePeriod reports whether two periods are the same: type, unit and
-// count, a 1-day goal alike whichever its type, as the server compares them
-// for goal streaks.
+// count, a 1-day goal alike whether PeriodCalendar or PeriodFixed, as the
+// server compares them for goal streaks.
 func SamePeriod(a, b GoalPeriod) bool {
 	return a.kind() == b.kind() && a.Unit == b.Unit && a.Count == b.Count
 }
@@ -240,7 +274,9 @@ type GoalVersionStats struct {
 // on the stats' end day, worked out by the server. VersionID, Period,
 // Progress, State, Remaining, DaysLeft and Current are nil without a
 // current version. Current and LongestStreak count periods (multiply by the
-// period's Count for days, weeks or months). It decodes without failing,
+// period's Count for days, weeks or months; not on a PeriodUntilMet goal,
+// whose periods have no fixed length). On such a goal Period.To is the
+// expected last day, in the past while it is overdue. It decodes without failing,
 // as GoalVersion does, and MarshalJSON writes it as the server sent it.
 type GoalStats struct {
 	GoalID           int
@@ -308,6 +344,10 @@ func (s GoalStats) MarshalJSON() ([]byte, error) {
 // StateIs reports whether the entry's state is state.
 func (s GoalStats) StateIs(state string) bool { return s.State != nil && *s.State == state }
 
+// NeedsTick reports whether the goal asks for a tick today: GoalNeededToday
+// or GoalOverdue.
+func (s GoalStats) NeedsTick() bool { return s.StateIs(GoalNeededToday) || s.StateIs(GoalOverdue) }
+
 // VersionCounts are a version's own counts, zero when the entry has none.
 func (s GoalStats) VersionCounts(versionID int) GoalVersionStats {
 	for _, v := range s.Versions {
@@ -332,8 +372,9 @@ func (s Stats) GoalStats(goalID, versionID int) (GoalStats, bool) {
 // GoalReadable reports whether this package can word v, a goal version on
 // t, and so whether a client may show its sentence and states and write to
 // it: t is of a type this package knows, and v's period is one it knows
-// (PeriodCalendar with weeks, months or 1 day, PeriodFixed with days, 1 to
-// 99 of them), its comparison and aggregate are known, and Value2 and
+// (PeriodCalendar with weeks, months or 1 day, PeriodFixed with days,
+// PeriodUntilMet with any of them, at least or exactly and never an average,
+// 1 to 99 of them), its comparison and aggregate are known, and Value2 and
 // Options appear only where they belong. Any other goal is shown read-only,
 // as its stored values, and never written to.
 func (t Track) GoalReadable(v GoalVersion) bool {
@@ -353,6 +394,9 @@ func (t Track) GoalReadable(v GoalVersion) bool {
 		return false
 	}
 	if v.Aggregate != nil && (!t.IsNumber() || *v.Aggregate != GoalSum && *v.Aggregate != GoalAverage) {
+		return false
+	}
+	if v.Period.untilMet() && (v.Comparison != GoalAtLeast && v.Comparison != GoalExactly || v.Aggregate != nil && *v.Aggregate != GoalSum) {
 		return false
 	}
 	if len(v.Options) > 0 && !t.IsChoice() {
@@ -411,15 +455,16 @@ type GoalFields struct {
 	Value2 string
 	// Aggregate is a Number goal's GoalSum or GoalAverage; "" leaves it out.
 	Aggregate string
-	// Period's Type "" leaves the type out: the server picks it, or on a fix
-	// keeps the version's own while it fits.
+	// Period's Type only matters when it is PeriodUntilMet, which needs the
+	// server's goalsUntilMet flag. Any other goes by Unit and Count, and is
+	// sent only to a server with that flag.
 	Period GoalPeriod
 	// Options are a Choice goal's options' places; nil leaves them out.
 	Options []int
 }
 
-// body is the JSON body of a goal write.
-func (f GoalFields) body() map[string]any {
+// body is the JSON body of a goal write, the period as GoalPeriod.sent.
+func (f GoalFields) body(typed bool) map[string]any {
 	b := map[string]any{"comparison": f.Comparison, "value": goalValue(f.Value)}
 	if strings.TrimSpace(f.Value2) != "" {
 		b["value2"] = goalValue(f.Value2)
@@ -427,11 +472,24 @@ func (f GoalFields) body() map[string]any {
 	if f.Aggregate != "" {
 		b["aggregate"] = f.Aggregate
 	}
-	b["period"] = f.Period
+	b["period"] = f.Period.sent(typed)
 	if f.Options != nil {
 		b["options"] = f.Options
 	}
 	return b
+}
+
+// goalBody is f as a goal write sends it, after checking the server has the
+// flags it needs: goals, and goalsUntilMet for a PeriodUntilMet goal.
+func (c *Client) goalBody(ctx context.Context, f GoalFields) (map[string]any, error) {
+	if err := c.need(ctx, FeatureGoals); err != nil {
+		return nil, err
+	}
+	typed := c.Has(FeatureGoalsUntilMet)
+	if f.Period.untilMet() && !typed {
+		return nil, NeedsNewerServer(FeatureGoalsUntilMet)
+	}
+	return f.body(typed), nil
 }
 
 // goalValue is a value as typed, as a write sends it.
@@ -478,18 +536,19 @@ func (c *Client) Goals(ctx context.Context, trackID int) ([]Goal, error) {
 // "goalExists": add a version instead). An archived track is ErrReadOnly.
 // On a server with the idempotencyKey flag it sends an Idempotency-Key and
 // is retried, a repeat answering as the first request did; on an older one
-// it is sent once. It needs the server's goals flag.
+// it is sent once. It needs the server's goals flag, and goalsUntilMet for a
+// PeriodUntilMet goal (ErrNeedsNewerServer, nothing sent).
 func (c *Client) CreateGoal(ctx context.Context, trackID int, f GoalFields, since Date) (Goal, error) {
-	if err := c.need(ctx, FeatureGoals); err != nil {
+	body, err := c.goalBody(ctx, f)
+	if err != nil {
 		return Goal{}, err
 	}
-	body := f.body()
 	body["trackId"] = trackID
 	if !since.IsZero() {
 		body["since"] = since.String()
 	}
 	var g Goal
-	err := c.do(ctx, request{method: http.MethodPost, path: "/goals", body: body, idempotent: true}, &g)
+	err = c.do(ctx, request{method: http.MethodPost, path: "/goals", body: body, idempotent: true}, &g)
 	return g, err
 }
 
@@ -499,15 +558,15 @@ func (c *Client) CreateGoal(ctx context.Context, trackID int, f GoalFields, sinc
 // server's message (409, Error.Reason "goalDatesOverlap": "A new goal must
 // start after 2026-11-30"). Otherwise as CreateGoal.
 func (c *Client) AddGoalVersion(ctx context.Context, goalID int, f GoalFields, since Date) (Goal, error) {
-	if err := c.need(ctx, FeatureGoals); err != nil {
+	body, err := c.goalBody(ctx, f)
+	if err != nil {
 		return Goal{}, err
 	}
-	body := f.body()
 	if !since.IsZero() {
 		body["since"] = since.String()
 	}
 	var g Goal
-	err := c.do(ctx, request{method: http.MethodPost, path: goalPath(goalID) + "/versions", body: body, idempotent: true}, &g)
+	err = c.do(ctx, request{method: http.MethodPost, path: goalPath(goalID) + "/versions", body: body, idempotent: true}, &g)
 	return g, err
 }
 
@@ -516,11 +575,12 @@ func (c *Client) AddGoalVersion(ctx context.Context, goalID int, f GoalFields, s
 // finished period, which loses no result. It returns the whole goal and is
 // retried (it sets a state).
 func (c *Client) FixGoalVersion(ctx context.Context, goalID, versionID int, f GoalFields) (Goal, error) {
-	if err := c.need(ctx, FeatureGoals); err != nil {
+	body, err := c.goalBody(ctx, f)
+	if err != nil {
 		return Goal{}, err
 	}
 	var g Goal
-	err := c.do(ctx, request{method: http.MethodPut, path: versionPath(goalID, versionID), body: f.body(), retry: true}, &g)
+	err = c.do(ctx, request{method: http.MethodPut, path: versionPath(goalID, versionID), body: body, retry: true}, &g)
 	return g, err
 }
 

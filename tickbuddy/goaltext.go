@@ -32,7 +32,9 @@ var comparisonWords = map[string]string{
 // GoalSentence is the goal in one sentence, the same on every screen: "At
 // least 3 times per week", "At most 15 per week", "At least 100 km in total
 // per month", "Between 70.0 and 72.0 kg on average per week", "0 times
-// "Bad" per week". A Choice option's label is the track's current one. It
+// "Bad" per week". A PeriodUntilMet goal says "within": "Exactly 3 times
+// within 10 days"; its Number goals are always totals, so they leave "in
+// total" out, as a 1-day average leaves out "on average". A Choice option's label is the track's current one. It
 // is "" for a goal t.GoalReadable says no to.
 func GoalSentence(t Track, v GoalVersion) string {
 	if !t.GoalReadable(v) {
@@ -64,12 +66,12 @@ func GoalSentence(t Track, v GoalVersion) string {
 		if t.Unit != "" {
 			parts = append(parts, t.Unit)
 		}
-		if !v.Period.oneDay() && v.Aggregate != nil {
-			if *v.Aggregate == GoalSum {
-				parts = append(parts, "in total")
-			} else {
-				parts = append(parts, "on average")
-			}
+		switch {
+		case v.Aggregate == nil || v.Period.untilMet():
+		case *v.Aggregate == GoalSum:
+			parts = append(parts, "in total")
+		case !v.Period.oneDay():
+			parts = append(parts, "on average")
 		}
 	}
 	return strings.Join(append(parts, perPeriod(v.Period)), " ")
@@ -95,8 +97,15 @@ func optionsText(t Track, places []int) string {
 	return strings.Join(labels[:len(labels)-1], ", ") + " or " + labels[len(labels)-1]
 }
 
-// perPeriod is "per day", "per week", "per 2 weeks", "per 3 months".
+// perPeriod is "per day", "per week", "per 2 weeks", "per 3 months"; "within
+// a week", "within 10 days" on a PeriodUntilMet goal.
 func perPeriod(p GoalPeriod) string {
+	if p.untilMet() {
+		if p.Count == 1 {
+			return "within a " + p.Unit
+		}
+		return "within " + strconv.Itoa(p.Count) + " " + p.Unit + "s"
+	}
 	if p.Count == 1 {
 		return "per " + p.Unit
 	}
@@ -104,8 +113,11 @@ func perPeriod(p GoalPeriod) string {
 }
 
 // periodSpan is the open period: "today", "this week", "this month",
-// "these 3 days", "these 2 weeks".
+// "these 3 days", "these 2 weeks"; "this period" on a PeriodUntilMet goal.
 func periodSpan(p GoalPeriod) string {
+	if p.untilMet() {
+		return "this period"
+	}
 	if p.Count > 1 {
 		return "these " + strconv.Itoa(p.Count) + " " + p.Unit + "s"
 	}
@@ -116,10 +128,12 @@ func periodSpan(p GoalPeriod) string {
 }
 
 // endingSpan is periodSpan with the period's last day when it isn't a
-// plain day, week or month: "these 3 days, ending Wednesday".
+// plain day, week or month: "these 3 days, ending Wednesday". Never on a
+// PeriodUntilMet goal, whose state names the expected day or the days
+// overdue.
 func endingSpan(p GoalPeriod, s GoalStats, today Date) string {
 	span := periodSpan(p)
-	if p.Count < 2 || s.Period == nil {
+	if p.Count < 2 || p.untilMet() || s.Period == nil {
 		return span
 	}
 	return span + ", ending " + comingDayName(s.Period.To, today)
@@ -173,9 +187,10 @@ func sub(a, b Decimal) Decimal { return Decimal{a.milli - b.milli} }
 
 // progressText is what's been done so far: "1 of 3 this week", "13 of at
 // most 15 this week", "4 of 10 to 20 these 3 months", "71.4 kg on average
-// this week". Empty once met, and without progress.
+// this week", "1 of 3 this period". Empty once met or reached late, and
+// without progress.
 func progressText(t Track, v GoalVersion, s GoalStats, span string) string {
-	if s.StateIs(GoalMet) || s.Progress == nil {
+	if s.StateIs(GoalMet) || s.StateIs(GoalReachedLate) || s.Progress == nil {
 		return ""
 	}
 	if t.IsNumber() && v.Aggregate != nil && *v.Aggregate == GoalAverage {
@@ -197,11 +212,17 @@ func progressText(t Track, v GoalVersion, s GoalStats, span string) string {
 // Feb", "2 under the limit", "Needed today", "Met this week", "Can't be met
 // this week" ("4 km below target" on a Number goal), "On target", "At the
 // limit", "1 over the limit" ("0.4 kg over the limit"), "No entries yet this
-// week", "On target so far", "1.2 kg under so far". "" for a state this
-// package doesn't know.
+// week", "On target so far", "1.2 kg under so far". A PeriodUntilMet goal
+// has some words of its own (untilMetStateText). "" for a state this package
+// doesn't know.
 func stateText(t Track, v GoalVersion, s GoalStats, today Date, span string) string {
 	if s.State == nil {
 		return ""
+	}
+	if v.Period.untilMet() {
+		if text := untilMetStateText(t, v, s, today); text != "" {
+			return text
+		}
 	}
 	switch *s.State {
 	case GoalOnTrack:
@@ -241,20 +262,67 @@ func stateText(t Track, v GoalVersion, s GoalStats, today Date, span string) str
 		}
 		return "At the limit"
 	case GoalOverLimit:
-		var over Decimal
-		if hi := upperEnd(v); s.Progress != nil {
-			if hi == nil {
-				hi = &Decimal{}
-			}
-			over = sub(*s.Progress, *hi)
-		}
-		return amountText(t, over) + " over the limit"
+		return overText(t, v, s)
 	case GoalNoEntries:
 		return "No entries yet " + span
 	case GoalInProgress:
 		return averageHint(t, v, s.Progress)
 	}
 	return ""
+}
+
+// overText is the progress past the upper end: "1 over the limit", "0.4 kg
+// over the limit".
+func overText(t Track, v GoalVersion, s GoalStats) string {
+	var over Decimal
+	if hi := upperEnd(v); s.Progress != nil {
+		if hi == nil {
+			hi = &Decimal{}
+		}
+		over = sub(*s.Progress, *hi)
+	}
+	return amountText(t, over) + " over the limit"
+}
+
+// untilMetStateText is a PeriodUntilMet goal's state where its words differ,
+// "" where they don't ("2 more by Wednesday", "Needed today"): "Can't be met
+// on time" (the period carries on), "3 days overdue", and, on the day the
+// period closes, "Met today", "Reached today, on target", "Reached today, 1
+// over the limit" or "Reached today, 3 days late" (", 1 over the limit" past
+// an exact value).
+func untilMetStateText(t Track, v GoalVersion, s GoalStats, today Date) string {
+	switch *s.State {
+	case GoalMet:
+		return "Met today"
+	case GoalCantBeMet:
+		return "Can't be met on time"
+	case GoalOverdue:
+		return daysPast(s, today) + " overdue"
+	case GoalAtLimit:
+		return "Reached today, on target"
+	case GoalOverLimit:
+		return "Reached today, " + overText(t, v, s)
+	case GoalReachedLate:
+		late := "Reached today, " + daysPast(s, today) + " late"
+		if hi := upperEnd(v); hi != nil && s.Progress != nil && s.Progress.Milli() > hi.Milli() {
+			return late + ", " + overText(t, v, s)
+		}
+		return late
+	}
+	return ""
+}
+
+// daysPast is the time from the open period's expected last day to today,
+// always in days: "3 days", "1 day".
+func daysPast(s GoalStats, today Date) string {
+	n := 0
+	if s.Period != nil {
+		n = s.Period.To.daysUntil(today)
+	}
+	if n == 1 {
+		return "1 day"
+	}
+	return strconv.Itoa(n) + " days"
 }
 
 // averageHint compares a Number goal in progress (an average, or "at least"
@@ -301,13 +369,13 @@ func roundMilli(m int64, places int) int64 {
 }
 
 // GoalLineParts are Today's goal line in parts, so a client can place the
-// target and set "Needed today" apart.
+// target and set "Needed today" and "3 days overdue" apart.
 type GoalLineParts struct {
 	Sentence string
 	Progress string
 	State    string
-	// Needed is set when the state is GoalNeededToday, the only state that
-	// stands out.
+	// Needed is set when the goal asks for a tick today
+	// (GoalStats.NeedsTick), the only states that stand out.
 	Needed bool
 	Streak string
 }
@@ -348,7 +416,7 @@ func GoalLine(t Track, v GoalVersion, s GoalStats, today Date) GoalLineParts {
 		Sentence: GoalSentence(t, v),
 		Progress: progress,
 		State:    stateText(t, v, s, today, stateSpan),
-		Needed:   s.StateIs(GoalNeededToday),
+		Needed:   s.NeedsTick(),
 		Streak:   GoalStreakText(s.Current, v.Period),
 	}
 }
@@ -370,8 +438,9 @@ func GoalSummary(t Track, v GoalVersion, s GoalStats, today Date) string {
 
 // GoalStreakText is a goal streak or break in the period's unit, its
 // length in periods times the period's count: "3-week goal streak",
-// "6-week goal streak" (3 periods of 2 weeks), "1-week goal break". "" for
-// nil.
+// "6-week goal streak" (3 periods of 2 weeks), "1-week goal break". The
+// periods of a PeriodUntilMet goal have no fixed length, so they are
+// counted: "3-period goal streak". "" for nil.
 func GoalStreakText(r *Run, p GoalPeriod) string {
 	if r == nil {
 		return ""
@@ -380,31 +449,53 @@ func GoalStreakText(r *Run, p GoalPeriod) string {
 	if r.IsStreak {
 		kind = "streak"
 	}
-	return strconv.Itoa(r.Length*p.Count) + "-" + p.Unit + " goal " + kind
+	n, unit := runUnits(*r, p)
+	return strconv.Itoa(n) + "-" + unit + " goal " + kind
+}
+
+// runUnits is a goal streak's or break's length and the unit it counts.
+func runUnits(r Run, p GoalPeriod) (int, string) {
+	if p.untilMet() {
+		return r.Length, "period"
+	}
+	return r.Length * p.Count, p.Unit
 }
 
 // GoalRunLength is a goal streak's or break's length in the period's unit
-// with its word: "3 weeks", "12 days", "1 month".
+// with its word: "3 weeks", "12 days", "1 month"; "3 periods" on a
+// PeriodUntilMet goal.
 func GoalRunLength(r Run, p GoalPeriod) string {
-	n := r.Length * p.Count
+	n, unit := runUnits(r, p)
 	if n == 1 {
-		return "1 " + p.Unit
+		return "1 " + unit
 	}
-	return strconv.Itoa(n) + " " + p.Unit + "s"
+	return strconv.Itoa(n) + " " + unit + "s"
+}
+
+// periodsWord is a goal's periods when there are several: "days", "weeks",
+// "months"; "periods" for a count above 1 and on a PeriodUntilMet goal.
+func periodsWord(p GoalPeriod) string {
+	if p.Count > 1 || p.untilMet() {
+		return "periods"
+	}
+	return p.Unit + "s"
 }
 
 // MetLabel is the label of the periods met: "Weeks met", "Days met",
-// "Months met"; "Periods met" for a count above 1.
+// "Months met"; "Periods met" for a count above 1 and on a PeriodUntilMet
+// goal.
 func MetLabel(p GoalPeriod) string {
-	if p.Count > 1 {
-		return "Periods met"
-	}
-	return strings.ToUpper(p.Unit[:1]) + p.Unit[1:] + "s met"
+	w := periodsWord(p)
+	return strings.ToUpper(w[:1]) + w[1:] + " met"
 }
 
 // PreviousSpan is the period before the open one: "yesterday", "last week",
-// "last month", "the last 2 weeks".
+// "last month", "the last 2 weeks"; "the last period" on a PeriodUntilMet
+// goal.
 func PreviousSpan(p GoalPeriod) string {
+	if p.untilMet() {
+		return "the last period"
+	}
 	if p.Count > 1 {
 		return "the last " + strconv.Itoa(p.Count) + " " + p.Unit + "s"
 	}
@@ -416,7 +507,7 @@ func PreviousSpan(p GoalPeriod) string {
 
 // VersionResultText is an earlier version's result: "3 of 4 weeks met",
 // "met" or "missed" with one evaluated period, "not evaluated" with none;
-// "periods" for a count above 1.
+// "periods" as in MetLabel.
 func VersionResultText(s GoalVersionStats, p GoalPeriod) string {
 	switch {
 	case s.PeriodsEvaluated == 0:
@@ -426,11 +517,26 @@ func VersionResultText(s GoalVersionStats, p GoalPeriod) string {
 	case s.PeriodsEvaluated == 1:
 		return "missed"
 	}
-	word := "periods"
-	if p.Count == 1 {
-		word = p.Unit + "s"
+	return strconv.Itoa(s.PeriodsMet) + " of " + strconv.Itoa(s.PeriodsEvaluated) + " " + periodsWord(p) + " met"
+}
+
+// ThisPeriodText is the open period on the Goal tab: "This period: Mon 7 to
+// Sun 13 Dec"; on a PeriodUntilMet goal, whose last day is only expected,
+// "This period: from Fri 11 Dec, expected by Sun 20 Dec", the year as in
+// PeriodRangeText.
+func ThisPeriodText(p GoalPeriod, open GoalSpan, today Date) string {
+	if !p.untilMet() {
+		return "This period: " + PeriodRangeText(open.From, open.To, today)
 	}
-	return strconv.Itoa(s.PeriodsMet) + " of " + strconv.Itoa(s.PeriodsEvaluated) + " " + word + " met"
+	day := func(d Date, year bool) string {
+		s := d.Weekday().String()[:3] + " " + strconv.Itoa(d.Day()) + " " + month(d)
+		if year {
+			s += " " + strconv.Itoa(d.Year())
+		}
+		return s
+	}
+	crosses := open.From.Year() != open.To.Year()
+	return "This period: from " + day(open.From, crosses) + ", expected by " + day(open.To, crosses || open.To.Year() != today.Year())
 }
 
 // PeriodRangeText is a period's first and last day, the year only when

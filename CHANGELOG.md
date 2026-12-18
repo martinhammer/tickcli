@@ -1,5 +1,16 @@
 # Changelog
 
+## [Unreleased]
+
+### Added
+- Goals that wait until they're met (requires a Tickbuddy with `goalsUntilMet`): their sentence, overdue and late states, and `--needed` lists overdue goals
+- `status` lists `goalsUntilMet` among the features an older server lacks
+- Goals of 1 day in total on number tracks read "in total per day"
+- Package `tickbuddy`: `PeriodUntilMet`, `GoalOverdue`, `GoalReachedLate`, `GoalStats.NeedsTick`, `ThisPeriodText` and `FeatureGoalsUntilMet`
+
+### Changed
+- Package `tickbuddy`: goal writes send `period.type` to a Tickbuddy with `goalsUntilMet`; an older one gets the same requests as before
+
 ## [0.3.1] - 2026-12-14
 
 ### Changed

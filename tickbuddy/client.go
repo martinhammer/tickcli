@@ -359,11 +359,12 @@ const (
 	FeatureNumberTracks     = "numberTracks"
 	FeatureChoiceTracks     = "choiceTracks"
 	FeatureGoals            = "goals"
+	FeatureGoalsUntilMet    = "goalsUntilMet"
 	FeatureIdempotencyKey   = "idempotencyKey"
 )
 
 // Features lists the flags above, in the order status messages show them.
-var Features = []string{FeatureArchivedTracks, FeatureBooleanSet, FeatureCounterIncrement, FeatureStats, FeatureStatsPeriod, FeatureNotes, FeatureNotesAppend, FeatureNumberTracks, FeatureChoiceTracks, FeatureGoals, FeatureIdempotencyKey}
+var Features = []string{FeatureArchivedTracks, FeatureBooleanSet, FeatureCounterIncrement, FeatureStats, FeatureStatsPeriod, FeatureNotes, FeatureNotesAppend, FeatureNumberTracks, FeatureChoiceTracks, FeatureGoals, FeatureGoalsUntilMet, FeatureIdempotencyKey}
 
 // Capabilities reads the server's tickbuddy capabilities once per client and
 // caches them. It fails with ErrNotInstalled when the server has no

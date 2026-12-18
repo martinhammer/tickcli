@@ -152,7 +152,7 @@ func TestGoalReadable(t *testing.T) {
 	yesNo, number, choice := Track{Type: TypeYesNo}, Track{Type: TypeNumber}, Track{Type: TypeChoice}
 	base := GoalVersion{Comparison: GoalAtLeast}
 	two := Decimal{2000}
-	sum := GoalSum
+	sum, average := GoalSum, GoalAverage
 	for _, tc := range []struct {
 		name string
 		t    Track
@@ -169,6 +169,36 @@ func TestGoalReadable(t *testing.T) {
 		{"calendar 3 days", yesNo, with(base, GoalPeriod{PeriodCalendar, PeriodDay, 3}), false},
 		{"count 0", yesNo, with(base, GoalPeriod{PeriodCalendar, PeriodWeek, 0}), false},
 		{"count 100", yesNo, with(base, GoalPeriod{PeriodFixed, PeriodDay, 100}), false},
+		{"untilMet 1 day", yesNo, with(base, GoalPeriod{PeriodUntilMet, PeriodDay, 1}), true},
+		{"untilMet week", yesNo, with(base, GoalPeriod{PeriodUntilMet, PeriodWeek, 1}), true},
+		{"untilMet 99 months", yesNo, with(base, GoalPeriod{PeriodUntilMet, PeriodMonth, 99}), true},
+		{"untilMet year", yesNo, with(base, GoalPeriod{PeriodUntilMet, "year", 1}), false},
+		{"untilMet count 100", yesNo, with(base, GoalPeriod{PeriodUntilMet, PeriodDay, 100}), false},
+		{"untilMet exactly", yesNo, func() GoalVersion {
+			v := with(base, GoalPeriod{PeriodUntilMet, PeriodDay, 10})
+			v.Comparison = GoalExactly
+			return v
+		}(), true},
+		{"untilMet at most", yesNo, func() GoalVersion {
+			v := with(base, GoalPeriod{PeriodUntilMet, PeriodDay, 10})
+			v.Comparison = GoalAtMost
+			return v
+		}(), false},
+		{"untilMet between", yesNo, func() GoalVersion {
+			v := with(base, GoalPeriod{PeriodUntilMet, PeriodDay, 10})
+			v.Comparison, v.Value2 = GoalBetween, &two
+			return v
+		}(), false},
+		{"untilMet sum", number, func() GoalVersion {
+			v := with(base, GoalPeriod{PeriodUntilMet, PeriodWeek, 2})
+			v.Aggregate = &sum
+			return v
+		}(), true},
+		{"untilMet average", number, func() GoalVersion {
+			v := with(base, GoalPeriod{PeriodUntilMet, PeriodWeek, 2})
+			v.Aggregate = &average
+			return v
+		}(), false},
 		{"rolling", yesNo, with(base, GoalPeriod{Type: "rolling"}), false},
 		{"unknown comparison", yesNo, func() GoalVersion {
 			v := with(base, GoalPeriod{PeriodCalendar, PeriodWeek, 1})
@@ -214,6 +244,14 @@ func TestGoalReadable(t *testing.T) {
 	if !SamePeriod(GoalPeriod{PeriodFixed, PeriodDay, 1}, GoalPeriod{PeriodCalendar, PeriodDay, 1}) {
 		t.Error("1-day fixed and calendar differ")
 	}
+	for _, typ := range []string{PeriodCalendar, PeriodFixed} {
+		if SamePeriod(GoalPeriod{PeriodUntilMet, PeriodDay, 1}, GoalPeriod{typ, PeriodDay, 1}) {
+			t.Errorf("1-day untilMet and %s are the same", typ)
+		}
+	}
+	if !SamePeriod(GoalPeriod{PeriodUntilMet, PeriodDay, 1}, GoalPeriod{PeriodUntilMet, PeriodDay, 1}) {
+		t.Error("1-day untilMet differs from itself")
+	}
 	if SamePeriod(GoalPeriod{PeriodFixed, PeriodDay, 3}, GoalPeriod{PeriodFixed, PeriodDay, 2}) || SamePeriod(GoalPeriod{"rolling", PeriodWeek, 1}, GoalPeriod{PeriodCalendar, PeriodWeek, 1}) {
 		t.Error("different periods are the same")
 	}
@@ -225,6 +263,7 @@ func TestGoalCalls(t *testing.T) {
 	s, c, _ := setup(t)
 	ctx := context.Background()
 	s.Today = "2026-12-09"
+	s.Features["goalsUntilMet"] = false // as Tickbuddy 3.3; TestGoalPeriodType has it
 	ex := s.AddTrack("Exercise", "boolean")
 	run := s.AddNumber("Run", "km", 1, false)
 	mood := s.AddChoice("Mood", true, "Bad", "OK", "Good")
@@ -329,6 +368,82 @@ func TestGoalCalls(t *testing.T) {
 	s2.AddTrack("Exercise", "boolean")
 	if tracks, _ := c2.Tracks(ctx, false); tracks[0].Goal != nil {
 		t.Error("goal without the flag")
+	}
+}
+
+// TestGoalPeriodType: period.type goes with every goal write on a server
+// with goalsUntilMet, never on one without, where an untilMet goal isn't sent.
+func TestGoalPeriodType(t *testing.T) {
+	ctx := context.Background()
+	untilMet := GoalPeriod{Type: PeriodUntilMet, Unit: PeriodDay, Count: 10}
+	fields := func(p GoalPeriod) GoalFields {
+		return GoalFields{Comparison: GoalAtLeast, Value: "1", Period: p}
+	}
+	for _, tc := range []struct {
+		name     string
+		flag     bool
+		p        GoalPeriod
+		want     string // the period sent
+		wantType string // the period type stored by the fix
+	}{
+		{"week", true, GoalPeriod{Unit: PeriodWeek, Count: 1}, `{"type":"calendar","unit":"week","count":1}`, PeriodCalendar},
+		{"3 months", true, GoalPeriod{Unit: PeriodMonth, Count: 3}, `{"type":"calendar","unit":"month","count":3}`, PeriodCalendar},
+		{"1 day", true, GoalPeriod{Type: PeriodFixed, Unit: PeriodDay, Count: 1}, `{"type":"calendar","unit":"day","count":1}`, PeriodCalendar},
+		{"3 days", true, GoalPeriod{Unit: PeriodDay, Count: 3}, `{"type":"fixed","unit":"day","count":3}`, PeriodFixed},
+		{"until met", true, untilMet, `{"type":"untilMet","unit":"day","count":10}`, PeriodUntilMet},
+		{"week, old server", false, GoalPeriod{Unit: PeriodWeek, Count: 1}, `{"unit":"week","count":1}`, PeriodCalendar},
+		{"3 days, old server", false, GoalPeriod{Type: PeriodFixed, Unit: PeriodDay, Count: 3}, `{"unit":"day","count":3}`, PeriodFixed},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			s, c, _ := setup(t)
+			s.Today = "2026-12-09"
+			s.Features["goalsUntilMet"] = tc.flag
+			ex := s.AddTrack("Exercise", "boolean")
+			g, err := c.CreateGoal(ctx, ex, fields(tc.p), date(t, "2026-12-01"))
+			if err != nil {
+				t.Fatal(err)
+			}
+			if g, err = c.AddGoalVersion(ctx, g.ID, fields(tc.p), Date{}); err != nil {
+				t.Fatal(err)
+			}
+			if tc.flag {
+				// A fix replaces the stored type, untilMet included
+				if g, err = c.FixGoalVersion(ctx, g.ID, g.Versions[1].ID, fields(untilMet)); err != nil || g.Versions[1].Period != untilMet {
+					t.Fatalf("to untilMet: %+v %v", g, err)
+				}
+			}
+			if g, err = c.FixGoalVersion(ctx, g.ID, g.Versions[1].ID, fields(tc.p)); err != nil || g.Versions[1].Period.Type != tc.wantType {
+				t.Fatalf("fix: %+v %v", g, err)
+			}
+			fixes := s.LoggedBodies("/versions/" + itoa(g.Versions[1].ID))
+			bodies := append(s.LoggedBodies("/api/goals"), s.LoggedBodies("/versions")...)
+			bodies = append(bodies, fixes[len(fixes)-1])
+			if len(bodies) != 3 {
+				t.Fatalf("bodies = %q", bodies)
+			}
+			for _, b := range bodies {
+				if !strings.Contains(b, `"period":`+tc.want) {
+					t.Errorf("body = %s, want period %s", b, tc.want)
+				}
+			}
+		})
+	}
+
+	s, c, _ := setup(t)
+	s.Features["goalsUntilMet"] = false
+	_, e1 := c.CreateGoal(ctx, 1, fields(untilMet), Date{})
+	_, e2 := c.AddGoalVersion(ctx, 1, fields(untilMet), Date{})
+	_, e3 := c.FixGoalVersion(ctx, 1, 1, fields(untilMet))
+	for i, err := range []error{e1, e2, e3} {
+		var fe *FeatureError
+		if !errors.As(err, &fe) || fe.Feature != FeatureGoalsUntilMet {
+			t.Errorf("call %d: %v", i+1, err)
+		}
+	}
+	for _, r := range s.Logged() {
+		if strings.Contains(r, "/api/goals") {
+			t.Errorf("sent %s", r)
+		}
 	}
 }
 

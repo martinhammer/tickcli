@@ -13,16 +13,18 @@ import (
 type fixtureCase struct {
 	Name    string          `json:"name"`
 	Today   string          `json:"today"`
+	Locale  string          `json:"locale"`
 	Track   json.RawMessage `json:"track"`
 	Version json.RawMessage `json:"version"`
 	Stats   json.RawMessage `json:"stats"`
 	Expect  struct {
-		Sentence, Progress, State, Streak, Line, Summary *string
+		Sentence, Progress, State, Streak, Line, Summary, ThisPeriod *string
 	} `json:"expect"`
 }
 
 // TestGoalTextFixture checks every case of the shared fixture, the track,
-// version and stats read by the package's own decoding.
+// version and stats read by the package's own decoding. The texts here are
+// always British, so cases of another locale are left out.
 func TestGoalTextFixture(t *testing.T) {
 	b, err := os.ReadFile("testdata/goal-texts.json")
 	if err != nil {
@@ -35,10 +37,13 @@ func TestGoalTextFixture(t *testing.T) {
 	if err := json.Unmarshal(b, &f); err != nil {
 		t.Fatal(err)
 	}
-	if len(f.Cases) < 80 || f.Source == "" {
+	if len(f.Cases) < 130 || f.Source == "" {
 		t.Fatalf("%d cases, source %q", len(f.Cases), f.Source)
 	}
 	for _, c := range f.Cases {
+		if c.Locale != "" && c.Locale != "en-GB" {
+			continue
+		}
 		t.Run(c.Name, func(t *testing.T) {
 			var tr Track
 			var v GoalVersion
@@ -75,7 +80,10 @@ func TestGoalTextFixture(t *testing.T) {
 			check("streak", c.Expect.Streak, parts.Streak)
 			check("line", c.Expect.Line, parts.Text())
 			check("summary", c.Expect.Summary, GoalSummary(tr, v, s, today))
-			if parts.Needed != s.StateIs(GoalNeededToday) {
+			if s.Period != nil {
+				check("thisPeriod", c.Expect.ThisPeriod, ThisPeriodText(v.Period, *s.Period, today))
+			}
+			if parts.Needed != (s.StateIs(GoalNeededToday) || s.StateIs(GoalOverdue)) {
 				t.Errorf("needed = %v", parts.Needed)
 			}
 		})
@@ -125,6 +133,7 @@ func TestGoalTextsGoOnly(t *testing.T) {
 		{GoalVersionStats{PeriodsMet: 1, PeriodsEvaluated: 1}, week, "met"},
 		{GoalVersionStats{PeriodsMet: 0, PeriodsEvaluated: 1}, week, "missed"},
 		{GoalVersionStats{}, week, "not evaluated"},
+		{GoalVersionStats{PeriodsMet: 5, PeriodsEvaluated: 7}, GoalPeriod{PeriodUntilMet, PeriodWeek, 1}, "5 of 7 periods met"},
 		{GoalVersionStats{PeriodsMet: 2, PeriodsEvaluated: 5}, GoalPeriod{PeriodCalendar, PeriodMonth, 1}, "2 of 5 months met"},
 	} {
 		if got := VersionResultText(tc.s, tc.p); got != tc.want {
@@ -132,7 +141,7 @@ func TestGoalTextsGoOnly(t *testing.T) {
 		}
 	}
 
-	for p, want := range map[GoalPeriod]string{week: "Weeks met", {PeriodCalendar, PeriodDay, 1}: "Days met", {PeriodCalendar, PeriodMonth, 1}: "Months met", twoWeeks: "Periods met", {PeriodFixed, PeriodDay, 3}: "Periods met"} {
+	for p, want := range map[GoalPeriod]string{week: "Weeks met", {PeriodCalendar, PeriodDay, 1}: "Days met", {PeriodCalendar, PeriodMonth, 1}: "Months met", twoWeeks: "Periods met", {PeriodFixed, PeriodDay, 3}: "Periods met", {PeriodUntilMet, PeriodDay, 1}: "Periods met"} {
 		if got := MetLabel(p); got != want {
 			t.Errorf("MetLabel(%v) = %q", p, got)
 		}
@@ -145,6 +154,18 @@ func TestGoalTextsGoOnly(t *testing.T) {
 	}
 	if got := GoalRunLength(Run{Length: 1}, week); got != "1 week" {
 		t.Errorf("run length = %q", got)
+	}
+
+	// An untilMet goal counts periods, whatever its count and unit
+	tenDays := GoalPeriod{PeriodUntilMet, PeriodDay, 10}
+	if got := GoalStreakText(&Run{IsStreak: true, Length: 3}, tenDays); got != "3-period goal streak" {
+		t.Errorf("streak = %q", got)
+	}
+	if got := GoalRunLength(Run{Length: 3}, tenDays); got != "3 periods" {
+		t.Errorf("run length = %q", got)
+	}
+	if got := PreviousSpan(tenDays); got != "the last period" {
+		t.Errorf("previous = %q", got)
 	}
 
 	// Day names on Wednesday 9 Dec 2026
@@ -165,6 +186,19 @@ func TestGoalTextsGoOnly(t *testing.T) {
 	} {
 		if got := PeriodRangeText(date(t, tc[0]), date(t, tc[1]), date(t, tc[2])); got != tc[3] {
 			t.Errorf("PeriodRangeText(%s, %s) = %q, want %q", tc[0], tc[1], got, tc[3])
+		}
+	}
+	for _, tc := range []struct {
+		p                     GoalPeriod
+		from, to, today, want string
+	}{
+		{week, "2026-12-07", "2026-12-13", "2026-12-09", "This period: Mon 7 to Sun 13 Dec"},
+		{tenDays, "2026-12-11", "2026-12-20", "2026-12-16", "This period: from Fri 11 Dec, expected by Sun 20 Dec"},
+		{tenDays, "2026-12-28", "2027-01-06", "2026-12-28", "This period: from Mon 28 Dec 2026, expected by Wed 6 Jan 2027"},
+		{tenDays, "2026-12-11", "2026-12-20", "2027-01-02", "This period: from Fri 11 Dec, expected by Sun 20 Dec 2026"},
+	} {
+		if got := ThisPeriodText(tc.p, GoalSpan{date(t, tc.from), date(t, tc.to)}, date(t, tc.today)); got != tc.want {
+			t.Errorf("ThisPeriodText = %q, want %q", got, tc.want)
 		}
 	}
 	if got := ShortDate(date(t, "2026-09-07")); got != "7 Sept 2026" {
